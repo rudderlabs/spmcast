@@ -122,7 +122,7 @@ def render_reusable_callers(
     config_rel = config.config_path.relative_to(config.root).as_posix()
     config_with = f'      config_path: "{config_rel}"\n' if config_rel != "spmcast.json" else ""
 
-    ci_secrets = (
+    read_app_forwarding = (
         "    secrets:\n      PRIVATE_READ_PRIVATE_KEY: ${{ secrets.PRIVATE_READ_PRIVATE_KEY }}\n"
         if config.publication.visibility == "private"
         else ""
@@ -143,7 +143,7 @@ jobs:
     with:
       spmcast_version: "{__version__}"
       policy_runner: "{config.ci.default_runner}"
-{config_with}{ci_secrets}""",
+{config_with}{read_app_forwarding}""",
         ".github/workflows/publish.yml": f"""{HEADER}name: Publish Package
 on:
   workflow_dispatch:
