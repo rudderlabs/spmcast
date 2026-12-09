@@ -60,6 +60,11 @@ jobs:
       bot_login: ${{ steps.meta.outputs.bot_login }}
       visibility: ${{ steps.meta.outputs.visibility }}
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Checkout trusted default branch policy
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -115,6 +120,11 @@ jobs:
       pullRequest: ${{ steps.pub.outputs.pullRequest }}
       takeover: ${{ steps.pub.outputs.takeover }}
     steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - name: Checkout verified trusted policy commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
