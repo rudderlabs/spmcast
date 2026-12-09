@@ -65,6 +65,20 @@ def git_probe(repo: Path | str, *args: str | Path, env: Mapping[str, str] | None
     return probe(["git", "-C", str(repo), *args], env=env)
 
 
+def ensure_git_identity(
+    repo: Path | str,
+    *,
+    default_name: str = "spmcast[bot]",
+    default_email: str = "spmcast@users.noreply.github.com",
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Configure a repo-local Git identity fallback when neither repo nor global config sets one."""
+    if git_probe(repo, "config", "--get", "user.name", env=env).returncode != 0:
+        git(repo, "config", "user.name", default_name, env=env)
+    if git_probe(repo, "config", "--get", "user.email", env=env).returncode != 0:
+        git(repo, "config", "user.email", default_email, env=env)
+
+
 def commit_all(repo: Path | str, message: str, env: Mapping[str, str] | None = None, check_whitespace: bool = True) -> str:
     paths = git(repo, "ls-files", "--modified", "--others", "--exclude-standard", env=env).splitlines()
     if paths:

@@ -19,6 +19,7 @@ from .git_utils import (
     anonymous_env,
     commit_all,
     configure_mirrors,
+    ensure_git_identity,
     file_hashes,
     file_lock,
     git,
@@ -740,6 +741,8 @@ def publish_package(
             return expected
 
         run(["git", "clone", "--no-checkout", remote, repo])
+        if effective_strategy == "direct-push":
+            ensure_git_identity(repo)
         existing = tag_exists(repo, version)
         pub_ref = f"refs/remotes/origin/{base}"
         has_branch = pub_ref in git(repo, "for-each-ref", "--format=%(refname)", pub_ref).splitlines()
