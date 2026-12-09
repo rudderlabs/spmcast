@@ -1,0 +1,86 @@
+name: Reusable Create Maintenance Branch
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: "spm-release"
+      spmcast_version:
+        type: string
+        default: "0.1.0"
+      config_path:
+        type: string
+        default: "spmcast.json"
+    secrets:
+      RELEASE_PRIVATE_KEY:
+        required: true
+permissions:
+  contents: read
+jobs:
+  create:
+    if: vars.RELEASES_ENABLED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: maintenance-branch
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Read trusted workspace metadata
+        id: meta
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: spmcast --root . --config "$CONFIG_PATH" repo-meta
+      - name: Dry-run maintenance branch validation
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          spmcast --root . --config "$CONFIG_PATH" maintenance create "$PACKAGE" "$VERSION" --dry-run
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - name: Create maintenance branch on origin
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          BOT_LOGIN: ${{ steps.meta.outputs.bot_login }}
+        run: |
+          gh auth setup-git
+          if [ -n "$BOT_LOGIN" ]; then
+            encoded="${BOT_LOGIN//[/\%5B}"
+            encoded="${encoded//]/\%5D}"
+            id="$(gh api "/users/${encoded}" --jq .id)"
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "Bot user id lookup failed"; exit 1; }
+            git config --global user.name "$BOT_LOGIN"
+            git config --global user.email "${id}+${BOT_LOGIN}@users.noreply.github.com"
+          else
+            git config --global user.name "spmcast[bot]"
+            git config --global user.email "spmcast@users.noreply.github.com"
+          fi
+          spmcast --root . --config "$CONFIG_PATH" maintenance create "$PACKAGE" "$VERSION"

@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "repository": {
+    "host": "github.com",
+    "owner": "acme",
+    "name": "acme-swift-monorepo",
+    "defaultBranch": "main"
+  },
+  "publication": {
+    "strategy": "reviewed-pr",
+    "visibility": "public",
+    "bot": {
+      "login": "acme-release-bot[bot]"
+    },
+    "allowlistFile": "release/allowlist.json",
+    "textsFile": "release/texts.json",
+    "templatesDir": "release/templates",
+    "releaseProvider": "release-please",
+    "environment": "spm-release",
+    "codeownersTeam": "mobile-platform"
+  },
+  "ci": {
+    "defaultRunner": "macos-15",
+    "allowedRunners": [
+      "macos-15",
+      "macos-26",
+      "ubuntu-latest"
+    ],
+    "testMode": "auto",
+    "sharedDirectories": [
+      "Shared"
+    ],
+    "checkedConsumerPlatforms": [
+      "iOS",
+      "macOS"
+    ],
+    "workflowRepo": "acme/spmcast",
+    "workflowRef": "v0.1.0"
+  },
+  "packages": {
+    "core": {
+      "path": "Packages/CoreKit",
+      "repository": "acme-core-kit",
+      "component": "core-kit",
+      "title": "Acme CoreKit",
+      "toolsVersion": "5.9",
+      "platforms": [
+        "iOS 15",
+        "macOS 13"
+      ],
+      "target": "CoreKit",
+      "resources": [
+        "Resources"
+      ],
+      "policies": {
+        "SharedHelpers": {
+          "mode": "vendor"
+        }
+      },
+      "versionCheck": {
+        "versionFile": "version.txt",
+        "swiftVersionFile": "Sources/CoreKit/Version.swift",
+        "swiftVersionPattern": "current = \"{version}\""
+      }
+    },
+    "networking": {
+      "path": "Packages/NetworkingKit",
+      "repository": "acme-networking-kit",
+      "component": "networking-kit",
+      "title": "Acme NetworkingKit",
+      "toolsVersion": "5.9",
+      "platforms": [
+        "iOS 15",
+        "macOS 13"
+      ],
+      "target": "NetworkingKit",
+      "policies": {
+        "CoreKit": {
+          "mode": "external",
+          "package": "core",
+          "minimumVersion": "1.0.0"
+        },
+        "SharedHelpers": {
+          "mode": "vendor"
+        }
+      },
+      "versionCheck": {
+        "versionFile": "version.txt",
+        "swiftVersionFile": "Sources/NetworkingKit/Version.swift",
+        "swiftVersionPattern": "current = \"{version}\""
+      }
+    },
+    "analytics": {
+      "path": "Packages/AnalyticsKit",
+      "repository": "acme-analytics-kit",
+      "component": "analytics-kit",
+      "title": "Acme AnalyticsKit",
+      "toolsVersion": "5.9",
+      "platforms": [
+        "iOS 15",
+        "macOS 13"
+      ],
+      "products": [
+        {
+          "name": "AnalyticsKit",
+          "targets": [
+            "AnalyticsKit"
+          ]
+        }
+      ],
+      "targets": [
+        "AnalyticsCore",
+        "AnalyticsKit"
+      ],
+      "policies": {
+        "CoreKit": {
+          "mode": "external",
+          "package": "core",
+          "minimumVersion": "1.0.0"
+        },
+        "NetworkingKit": {
+          "mode": "external",
+          "package": "networking",
+          "minimumVersion": "1.0.0"
+        },
+        "SharedHelpers": {
+          "mode": "vendor"
+        }
+      },
+      "versionCheck": {
+        "versionFile": "version.txt",
+        "swiftVersionFile": "Sources/AnalyticsKit/Version.swift",
+        "swiftVersionPattern": "current = \"{version}\""
+      }
+    }
+  }
+}

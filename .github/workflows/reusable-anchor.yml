@@ -1,0 +1,68 @@
+name: Reusable Set Current Release Version (Anchor)
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      sha:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: "spm-release"
+      spmcast_version:
+        type: string
+        default: "0.1.0"
+      config_path:
+        type: string
+        default: "spmcast.json"
+    secrets:
+      RELEASE_PRIVATE_KEY:
+        required: true
+permissions:
+  contents: read
+jobs:
+  anchor:
+    if: vars.RELEASES_ENABLED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: anchor
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Validate package, version, and baseline commit
+        id: anchor
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          SHA: ${{ inputs.sha }}
+        run: spmcast --root . --config "$CONFIG_PATH" anchor "$PACKAGE" "$VERSION" "$SHA"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - name: Create plain anchor tag (no GitHub Release)
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TAG: ${{ steps.anchor.outputs.tag }}
+          SHA: ${{ inputs.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA"

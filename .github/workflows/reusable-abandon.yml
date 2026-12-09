@@ -1,0 +1,168 @@
+name: Reusable Abandon Unpublished Version
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: "spm-release"
+      spmcast_version:
+        type: string
+        default: "0.1.0"
+      config_path:
+        type: string
+        default: "spmcast.json"
+    secrets:
+      RELEASE_PRIVATE_KEY:
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: publication-${{ inputs.package }}
+  cancel-in-progress: false
+jobs:
+  public:
+    if: vars.RELEASES_ENABLED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      proceed: ${{ steps.discard.outputs.proceed }}
+      branch: ${{ steps.discard.outputs.branch }}
+      repository: ${{ steps.meta.outputs.package_repository }}
+      owner: ${{ steps.meta.outputs.owner }}
+      package_owner: ${{ steps.meta.outputs.package_owner }}
+      bot_login: ${{ steps.meta.outputs.bot_login }}
+      visibility: ${{ steps.meta.outputs.visibility }}
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Read trusted workspace metadata
+        id: meta
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+        run: spmcast --root . --config "$CONFIG_PATH" repo-meta --package "$PACKAGE"
+      - name: Verify abandon token ownership scope
+        env:
+          MONO_OWNER: ${{ steps.meta.outputs.owner }}
+          PKG_OWNER: ${{ steps.meta.outputs.package_owner }}
+          PKG_REPO: ${{ steps.meta.outputs.package_repository }}
+        run: |
+          [ -n "$PKG_REPO" ] || { echo "Missing allowlisted package repository"; exit 1; }
+          [ "$MONO_OWNER" = "$PKG_OWNER" ] || { echo "Cross-owner abandon ($MONO_OWNER vs $PKG_OWNER) requires a shared GitHub App installation owner"; exit 1; }
+      - name: Mint read-only token for private destination inspection
+        if: steps.meta.outputs.visibility == 'private' && steps.meta.outputs.package_repository != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: read_token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ steps.meta.outputs.package_owner }}
+          repositories: ${{ steps.meta.outputs.package_repository }}
+          permission-contents: read
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ steps.meta.outputs.owner }}
+          repositories: ${{ steps.meta.outputs.package_repository }},${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Configure bot identity and discard public PR
+        id: discard
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
+          BOT_LOGIN: ${{ steps.meta.outputs.bot_login }}
+        run: |
+          if [ -n "$BOT_LOGIN" ]; then
+            encoded="${BOT_LOGIN//[/\%5B}"
+            encoded="${encoded//]/\%5D}"
+            id="$(gh api "/users/${encoded}" --jq .id)"
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "Bot user id lookup failed"; exit 1; }
+            git config --global user.name "$BOT_LOGIN"
+            git config --global user.email "${id}+${BOT_LOGIN}@users.noreply.github.com"
+          else
+            git config --global user.name "spmcast[bot]"
+            git config --global user.email "spmcast@users.noreply.github.com"
+          fi
+          gh auth setup-git
+          spmcast --root . --config "$CONFIG_PATH" abandon public "$PACKAGE" "$VERSION"
+
+  rollback:
+    needs: public
+    if: needs.public.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: release-please-${{ needs.public.outputs.branch }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Mint read-only token for private destination re-verification
+        if: needs.public.outputs.visibility == 'private' && needs.public.outputs.repository != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: read_token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ needs.public.outputs.package_owner }}
+          repositories: ${{ needs.public.outputs.repository }}
+          permission-contents: read
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ needs.public.outputs.owner }}
+          repositories: ${{ needs.public.outputs.repository }},${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open rollback PR and delete monorepo release/tag
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
+          BOT_LOGIN: ${{ needs.public.outputs.bot_login }}
+        run: |
+          if [ -n "$BOT_LOGIN" ]; then
+            encoded="${BOT_LOGIN//[/\%5B}"
+            encoded="${encoded//]/\%5D}"
+            id="$(gh api "/users/${encoded}" --jq .id)"
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "Bot user id lookup failed"; exit 1; }
+            git config --global user.name "$BOT_LOGIN"
+            git config --global user.email "${id}+${BOT_LOGIN}@users.noreply.github.com"
+          else
+            git config --global user.name "spmcast[bot]"
+            git config --global user.email "spmcast@users.noreply.github.com"
+          fi
+          gh auth setup-git
+          spmcast --root . --config "$CONFIG_PATH" abandon rollback "$PACKAGE" "$VERSION"

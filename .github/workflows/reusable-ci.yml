@@ -1,0 +1,219 @@
+name: Reusable PR & Push CI
+on:
+  workflow_call:
+    inputs:
+      spmcast_version:
+        description: Pinned spmcast version
+        type: string
+        default: "0.1.0"
+      config_path:
+        description: Path to spmcast.json
+        type: string
+        default: "spmcast.json"
+      policy_runner:
+        description: Runner image for policy and dump-package checks
+        type: string
+        default: "macos-15"
+      run_lint:
+        description: Run SwiftLint on changed files
+        type: boolean
+        default: false
+      full_test_matrix_on_default_branch:
+        description: Test every package on pushes to default branch when any package changes
+        type: boolean
+        default: false
+    secrets:
+      PRIVATE_READ_PRIVATE_KEY:
+        description: Optional read-only GitHub App private key (repository secret) for private dependency export builds on trusted push runs
+        required: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.plan.outputs.test }}
+      export: ${{ steps.plan.outputs.export }}
+      policy: ${{ steps.plan.outputs.policy }}
+      runners: ${{ steps.plan.outputs.runners }}
+      policy_runner: ${{ steps.plan.outputs.policy_runner }}
+      visibility: ${{ steps.plan.outputs.visibility }}
+      trusted_sha: ${{ steps.plan.outputs.trusted_sha }}
+      read_scopes: ${{ steps.plan.outputs.read_scopes }}
+    steps:
+      - name: Checkout event ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: .spmcast/work
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout trusted default branch policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .spmcast/trusted
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - id: plan
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          POLICY_RUNNER: ${{ inputs.policy_runner }}
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FULL_ON_DEFAULT: ${{ inputs.full_test_matrix_on_default_branch }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            spmcast --root .spmcast/work --config "$CONFIG_PATH" ci-plan --base HEAD^1 --trusted-root .spmcast/trusted --policy-runner "$POLICY_RUNNER"
+          elif [ "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH" ] && [ "$FULL_ON_DEFAULT" = "true" ]; then
+            spmcast --root .spmcast/work --config "$CONFIG_PATH" ci-plan --before "$BEFORE" --full-test-matrix --trusted-root .spmcast/trusted --policy-runner "$POLICY_RUNNER"
+          else
+            spmcast --root .spmcast/work --config "$CONFIG_PATH" ci-plan --before "$BEFORE" --trusted-root .spmcast/trusted --policy-runner "$POLICY_RUNNER"
+          fi
+
+  policy:
+    needs: plan
+    if: needs.plan.outputs.policy == 'true'
+    runs-on: ${{ needs.plan.outputs.policy_runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Select default Xcode when configured
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: spmcast --root . --config "$CONFIG_PATH" xcode >> "$GITHUB_ENV"
+      - name: Validate inventory, markers, and generated files
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: spmcast --root . --config "$CONFIG_PATH" check
+
+  lint:
+    needs: plan
+    if: inputs.run_lint
+    runs-on: ${{ needs.plan.outputs.policy_runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Ensure SwiftLint
+        run: command -v swiftlint || HOMEBREW_NO_AUTO_UPDATE=1 brew install swiftlint
+      - name: Run SwiftLint
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: spmcast --root . --config "$CONFIG_PATH" lint --all --strict --reporter github-actions-logging
+      - name: Check whitespace
+        run: git diff --check HEAD^1 HEAD
+
+  test:
+    name: test (${{ matrix.package }})
+    needs: plan
+    if: needs.plan.outputs.test != '[]'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners)[matrix.package] }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.plan.outputs.test) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Select package Xcode when configured
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ matrix.package }}
+        run: spmcast --root . --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
+      - name: Run package tests
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ matrix.package }}
+          SPMCAST_COVERAGE: ${{ github.event_name == 'push' && '1' || '0' }}
+        run: spmcast --root . --config "$CONFIG_PATH" test --package "$PACKAGE"
+
+  export:
+    name: export (${{ matrix.package }})
+    needs: plan
+    if: needs.plan.outputs.export != '[]'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners)[matrix.package] }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.plan.outputs.export) }}
+    steps:
+      - name: Checkout event ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: .spmcast/work
+          persist-credentials: false
+      - name: Checkout pinned trusted policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.trusted_sha }}
+          path: .spmcast/trusted
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Select package Xcode when configured
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ matrix.package }}
+        run: spmcast --root .spmcast/trusted --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
+      - name: Mint read-only token for trusted private export builds
+        if: needs.plan.outputs.visibility == 'private' && github.event_name == 'push' && vars.PRIVATE_CI_READ_APP_CLIENT_ID != '' && fromJSON(needs.plan.outputs.read_scopes)[matrix.package].repositories != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: read_token
+        with:
+          client-id: ${{ vars.PRIVATE_CI_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PRIVATE_READ_PRIVATE_KEY }}
+          owner: ${{ fromJSON(needs.plan.outputs.read_scopes)[matrix.package].owner }}
+          repositories: ${{ fromJSON(needs.plan.outputs.read_scopes)[matrix.package].repositories }}
+          permission-contents: read
+      - name: Validate standalone export
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ matrix.package }}
+          VISIBILITY: ${{ needs.plan.outputs.visibility }}
+          SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
+        run: |
+          if [ "$VISIBILITY" = "private" ] && [ -z "$SPMCAST_READ_TOKEN" ]; then
+            echo "::notice::export-check ($PACKAGE): private read credentials unavailable for this trigger; running manifest validation only (--no-build)"
+            spmcast --root .spmcast/work --config "$CONFIG_PATH" export-check --package "$PACKAGE" --trusted-root .spmcast/trusted --no-build
+          else
+            spmcast --root .spmcast/work --config "$CONFIG_PATH" export-check --package "$PACKAGE" --trusted-root .spmcast/trusted
+          fi
+
+  ci-ok:
+    if: always()
+    needs: [plan, policy, lint, test, export]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: spmcast ci-ok

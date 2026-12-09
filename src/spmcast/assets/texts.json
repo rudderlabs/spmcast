@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "commit": "chore(release): {version}",
+  "takeoverCommit": "chore: take over {version} from the monorepo",
+  "pullRequestTitle": "chore(release): {version}",
+  "takeoverPullRequestTitle": "chore: take over {version} from the monorepo",
+  "pullRequestBody": "{notes}\n---\n\nBuilt for: {platforms}. Generated from monorepo commit `{source}`; review the exported files and `.publication.json`. After merge, run the Tag & Release Packages workflow (or `spmcast queue` followed by `spmcast publish`) to create the `{version}` tag and release.\n\n{removed}",
+  "bootstrapPullRequestBody": "{notes}\n---\n\nReplaces the initial repository with the generated SwiftPM package. Built for: {platforms}. Generated from monorepo commit `{source}`; review the exported files and `.publication.json`.\n\n{removed}",
+  "takeoverPullRequestBody": "Take over {title} at its existing tag `{version}` from source commit `{source}`. No tag or release is created; `{version}` remains unchanged.\n\nVerified before opening this PR:\n- `Sources/` is byte-identical to tag `{version}` (allowing an added `Version.swift` when configured).\n- `Package.swift` is semantically equal (`swift package dump-package`: products, targets, platforms, dependencies).\n\n{removed}",
+  "removedFiles": "Removed files:\n{files}\n\n",
+  "notesHeading": "# {title} {version}",
+  "whatsChanged": "## What's Changed",
+  "pullRequestLine": "* {title} by @{author} in {url}",
+  "fullChangelog": "**Full Changelog**: https://{host}/{repository}/compare/{previous}...{version}",
+  "releaseFooter": "Source: monorepo commit https://{host}/{repository}/commit/{source}",
+  "releaseTitle": "{version}",
+  "discardedComment": "<!-- discarded -->\nDiscarded by Abandon Unpublished Version ({run}).",
+  "discardCommit": "revert({key}): discard unpublished {component} {version}\n\nThis reverts commit {sha}.",
+  "discardPullRequestBody": "Rolls back the release commit {sha} of unpublished {component} {version}, discarded by Abandon Unpublished Version ({run}). Merge this PR next.",
+  "discardOverride": "BEGIN_COMMIT_OVERRIDE\nrevert({key}): discarded release {component} {version}\nEND_COMMIT_OVERRIDE"
+}

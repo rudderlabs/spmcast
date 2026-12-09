@@ -1,0 +1,24 @@
+{
+  "internalDependencies": {
+    "CoreKit": {
+      "package": "core",
+      "product": "CoreKit",
+      "requirement": {
+        "kind": "upToNextMajor",
+        "lower": "1.0.0",
+        "upper": "2.0.0"
+      }
+    },
+    "NetworkingKit": {
+      "package": "networking",
+      "product": "NetworkingKit",
+      "requirement": {
+        "kind": "upToNextMajor",
+        "lower": "1.0.0",
+        "upper": "2.0.0"
+      }
+    }
+  },
+  "schemaVersion": 2,
+  "vendors": []
+}

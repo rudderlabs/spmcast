@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "simple",
+  "include-v-in-tag": false,
+  "include-component-in-tag": true,
+  "separate-pull-requests": true,
+  "always-update": true,
+  "pull-request-title-pattern": "chore(release): ${component} ${version}",
+  "packages": {
+    "Packages/CoreKit": {
+      "component": "core-kit",
+      "package-name": "CoreKit",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "Sources/CoreKit/Version.swift"
+        }
+      ]
+    },
+    "Packages/NetworkingKit": {
+      "component": "networking-kit",
+      "package-name": "NetworkingKit",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "Sources/NetworkingKit/Version.swift"
+        }
+      ]
+    },
+    "Packages/AnalyticsKit": {
+      "component": "analytics-kit",
+      "package-name": "AnalyticsKit",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "Sources/AnalyticsKit/Version.swift"
+        }
+      ]
+    }
+  }
+}

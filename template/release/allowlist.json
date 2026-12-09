@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "owner": "acme",
+  "repositories": {
+    "core": "acme-core-kit",
+    "networking": "acme-networking-kit",
+    "analytics": "acme-analytics-kit"
+  }
+}

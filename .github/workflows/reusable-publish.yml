@@ -1,0 +1,231 @@
+name: Reusable Publish Package
+on:
+  workflow_call:
+    inputs:
+      package:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      source_sha:
+        type: string
+        required: true
+      mode:
+        type: string
+        default: "normal"
+      environment:
+        type: string
+        default: "spm-release"
+      spmcast_version:
+        type: string
+        default: "0.1.0"
+      config_path:
+        type: string
+        default: "spmcast.json"
+    secrets:
+      RELEASE_PRIVATE_KEY:
+        description: Private key for the publication GitHub App
+        required: true
+    outputs:
+      status:
+        value: ${{ jobs.publish.outputs.status }}
+      package:
+        value: ${{ jobs.publish.outputs.package }}
+      version:
+        value: ${{ jobs.publish.outputs.version }}
+      tag:
+        value: ${{ jobs.publish.outputs.tag }}
+      sourceCommit:
+        value: ${{ jobs.publish.outputs.sourceCommit }}
+      publicationCommit:
+        value: ${{ jobs.publish.outputs.publicationCommit }}
+      pullRequest:
+        value: ${{ jobs.publish.outputs.pullRequest }}
+      takeover:
+        value: ${{ jobs.publish.outputs.takeover }}
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: vars.RELEASES_ENABLED == 'true' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/heads/release/'))
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.meta.outputs.runner }}
+      owner: ${{ steps.meta.outputs.owner }}
+      repository: ${{ steps.meta.outputs.repository }}
+      read_owner: ${{ steps.meta.outputs.read_owner }}
+      read_repositories: ${{ steps.meta.outputs.read_repositories }}
+      trusted_sha: ${{ steps.meta.outputs.trusted_sha }}
+      bot_login: ${{ steps.meta.outputs.bot_login }}
+      visibility: ${{ steps.meta.outputs.visibility }}
+    steps:
+      - name: Checkout trusted default branch policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .spmcast/trusted
+          persist-credentials: false
+      - name: Checkout candidate release snapshot
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: .spmcast/release-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Validate allowlist, ancestry, inputs, and trusted runner
+        id: meta
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          MODE: ${{ inputs.mode }}
+          CALLER_REPO: ${{ github.repository }}
+          DISPATCH_REF: ${{ github.ref }}
+        run: |
+          spmcast --root .spmcast/trusted --config "$CONFIG_PATH" preflight-publish \
+            --package "$PACKAGE" \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --source-root .spmcast/release-source \
+            --mode "$MODE" \
+            --caller-repo "$CALLER_REPO" \
+            --dispatch-ref "$DISPATCH_REF"
+
+  publish:
+    if: vars.RELEASES_ENABLED == 'true'
+    needs: preflight
+    runs-on: ${{ needs.preflight.outputs.runner }}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: publication-${{ inputs.package }}
+      cancel-in-progress: false
+    outputs:
+      status: ${{ steps.pub.outputs.status }}
+      package: ${{ steps.pub.outputs.package }}
+      version: ${{ steps.pub.outputs.version }}
+      tag: ${{ steps.pub.outputs.tag }}
+      sourceCommit: ${{ steps.pub.outputs.sourceCommit }}
+      publicationCommit: ${{ steps.pub.outputs.publicationCommit }}
+      pullRequest: ${{ steps.pub.outputs.pullRequest }}
+      takeover: ${{ steps.pub.outputs.takeover }}
+    steps:
+      - name: Checkout verified trusted policy commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.trusted_sha }}
+          path: .spmcast/trusted
+          persist-credentials: false
+      - name: Checkout verified release snapshot
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: .spmcast/release-source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
+        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+      - name: Select package Xcode when configured
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          spmcast --root .spmcast/trusted --config "$CONFIG_PATH" \
+            xcode --package "$PACKAGE" >> "$GITHUB_ENV"
+      - name: Verify scoped private read repositories
+        if: needs.preflight.outputs.visibility == 'private' && needs.preflight.outputs.read_repositories == ''
+        run: |
+          echo "Private publication requires non-empty scoped read_repositories"
+          exit 1
+      - name: Mint read-only token for private dependency graph builds
+        if: needs.preflight.outputs.visibility == 'private' && needs.preflight.outputs.read_repositories != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: read_token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ needs.preflight.outputs.read_owner }}
+          repositories: ${{ needs.preflight.outputs.read_repositories }}
+          permission-contents: read
+      - name: Mint single-destination write token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: write_token
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          owner: ${{ needs.preflight.outputs.owner }}
+          repositories: ${{ needs.preflight.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Configure Git bot identity
+        env:
+          GH_TOKEN: ${{ steps.write_token.outputs.token }}
+          BOT_LOGIN: ${{ needs.preflight.outputs.bot_login }}
+        run: |
+          if [ -n "$BOT_LOGIN" ]; then
+            encoded="${BOT_LOGIN//[/\%5B}"
+            encoded="${encoded//]/\%5D}"
+            id="$(gh api "/users/${encoded}" --jq .id)"
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "Bot user id lookup failed"; exit 1; }
+            git config --global user.name "$BOT_LOGIN"
+            git config --global user.email "${id}+${BOT_LOGIN}@users.noreply.github.com"
+          else
+            git config --global user.name "spmcast[bot]"
+            git config --global user.email "spmcast@users.noreply.github.com"
+          fi
+          gh auth setup-git
+      - name: Export, validate, and publish package
+        id: pub
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ steps.write_token.outputs.token }}
+          SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
+          ENABLE_REMOTE_PUBLICATION: "true"
+        run: |
+          spmcast --root .spmcast/trusted --config "$CONFIG_PATH" publish \
+            "$PACKAGE" "$VERSION" \
+            --mode "$MODE" \
+            --source-root "$GITHUB_WORKSPACE/.spmcast/release-source" \
+            --result-file "$RUNNER_TEMP/publication-result.json"
+      - name: Verify clean consumer install
+        if: steps.pub.outputs.status == 'published' && steps.pub.outputs.takeover != 'true'
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ inputs.package }}
+          VERSION: ${{ inputs.version }}
+          SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
+        run: |
+          spmcast --root .spmcast/trusted --config "$CONFIG_PATH" verify-consumer \
+            "$PACKAGE" "$VERSION" \
+            --output-dir "$RUNNER_TEMP/customer-evidence" \
+            --source-root "$GITHUB_WORKSPACE/.spmcast/release-source"
+      - name: Record job status for batch verification
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          printf '{"result": "%s"}\n' "$JOB_STATUS" > "$RUNNER_TEMP/publication-job.json"
+      - name: Upload publication evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: publication-${{ inputs.package }}-${{ inputs.version }}
+          path: |
+            ${{ runner.temp }}/publication-result.json
+            ${{ runner.temp }}/publication-job.json
+      - name: Upload consumer verification evidence
+        if: always() && steps.pub.outputs.status == 'published' && steps.pub.outputs.takeover != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: customer-${{ inputs.package }}-${{ inputs.version }}
+          path: ${{ runner.temp }}/customer-evidence

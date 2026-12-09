@@ -1,0 +1,5 @@
+{
+  "Packages/CoreKit": "1.0.0",
+  "Packages/NetworkingKit": "1.0.0",
+  "Packages/AnalyticsKit": "1.0.0"
+}
