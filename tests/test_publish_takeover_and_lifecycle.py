@@ -630,8 +630,6 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             # Abandon public step reverts the stranded untagged 1.0.1 commit on destination main!
             ab_clone = tmp / "abandon-direct-clone"
             run(["git", "clone", "--quiet", "--no-checkout", str(core_bare), ab_clone])
-            git(ab_clone, "config", "user.name", "Bot")
-            git(ab_clone, "config", "user.email", "bot@example.com")
             self.assertIsNone(discard_public_side(direct_cfg, forge, "core", "1.0.1", ab_clone, "main", "run://2"))
             # Now destination main is back to 1.0.0 provenance, so 1.0.1 can publish cleanly!
             retried = publish_package(

@@ -65,6 +65,28 @@ def git_probe(repo: Path | str, *args: str | Path, env: Mapping[str, str] | None
     return probe(["git", "-C", str(repo), *args], env=env)
 
 
+def ensure_git_identity(
+    repo: Path | str,
+    *,
+    default_name: str = "spmcast[bot]",
+    default_email: str = "spmcast@users.noreply.github.com",
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Configure a repo-local Git identity fallback when no explicit Git identity is configured."""
+    base_env = os.environ if env is None else env
+    write_env = {k: v for k, v in base_env.items() if k != "GIT_CONFIG"}
+    has_name = bool(base_env.get("GIT_AUTHOR_NAME") and base_env.get("GIT_COMMITTER_NAME")) or (
+        git_probe(repo, "config", "--get", "user.name", env=env).returncode == 0
+    )
+    has_email = bool(
+        base_env.get("EMAIL") or (base_env.get("GIT_AUTHOR_EMAIL") and base_env.get("GIT_COMMITTER_EMAIL"))
+    ) or (git_probe(repo, "config", "--get", "user.email", env=env).returncode == 0)
+    if not has_name:
+        git(repo, "config", "--local", "user.name", default_name, env=write_env)
+    if not has_email:
+        git(repo, "config", "--local", "user.email", default_email, env=write_env)
+
+
 def commit_all(repo: Path | str, message: str, env: Mapping[str, str] | None = None, check_whitespace: bool = True) -> str:
     paths = git(repo, "ls-files", "--modified", "--others", "--exclude-standard", env=env).splitlines()
     if paths:

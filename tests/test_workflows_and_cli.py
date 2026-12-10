@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -593,6 +594,54 @@ class WorkflowsAndCLITests(unittest.TestCase):
                 with temporary_test_scheme(sym_ws, "core", ["CoreKitTests"]):
                     pass
             self.assertEqual(list(outside_dir.iterdir()), [])
+
+    def test_ensure_git_identity_sets_fallback_without_overwriting_existing(self) -> None:
+        from spmcast.git_utils import ensure_git_identity, git, run
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            clean_env = {
+                **os.environ,
+                "HOME": str(tmp / "empty-home"),
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+            (tmp / "empty-home").mkdir()
+
+            repo_unset = tmp / "unset"
+            run(["git", "init", "--quiet", "-b", "main", repo_unset], env=clean_env)
+            ensure_git_identity(repo_unset, env=clean_env)
+            self.assertEqual(git(repo_unset, "config", "--get", "user.name", env=clean_env), "spmcast[bot]")
+            self.assertEqual(
+                git(repo_unset, "config", "--get", "user.email", env=clean_env),
+                "spmcast@users.noreply.github.com",
+            )
+
+            repo_custom = tmp / "custom"
+            run(["git", "init", "--quiet", "-b", "main", repo_custom], env=clean_env)
+            git(repo_custom, "config", "user.name", "Custom Bot", env=clean_env)
+            git(repo_custom, "config", "user.email", "custom@example.com", env=clean_env)
+            ensure_git_identity(repo_custom, env=clean_env)
+            self.assertEqual(git(repo_custom, "config", "--get", "user.name", env=clean_env), "Custom Bot")
+            self.assertEqual(git(repo_custom, "config", "--get", "user.email", env=clean_env), "custom@example.com")
+
+            # Respect explicit env-resolved email (user.name + EMAIL) without overwriting user.email.
+            repo_env = tmp / "env-email"
+            run(["git", "init", "--quiet", "-b", "main", repo_env], env=clean_env)
+            git(repo_env, "config", "user.name", "Release", env=clean_env)
+            email_env = {**clean_env, "EMAIL": "release@example.com"}
+            ensure_git_identity(repo_env, env=email_env)
+            self.assertEqual(git(repo_env, "config", "--get", "user.name", env=email_env), "Release")
+            self.assertIn("Release <release@example.com>", git(repo_env, "var", "GIT_COMMITTER_IDENT", env=email_env))
+
+            # Exported GIT_CONFIG must not receive fallback writes; writes stay repo-local.
+            ext_cfg = tmp / "external-git.cfg"
+            ext_cfg.write_text("", encoding="utf-8")
+            repo_local = tmp / "repo-local"
+            run(["git", "init", "--quiet", "-b", "main", repo_local], env=clean_env)
+            ensure_git_identity(repo_local, env={**clean_env, "GIT_CONFIG": str(ext_cfg)})
+            self.assertEqual(ext_cfg.read_text(encoding="utf-8"), "")
+            self.assertEqual(git(repo_local, "config", "--local", "--get", "user.name", env=clean_env), "spmcast[bot]")
 
 
 if __name__ == "__main__":

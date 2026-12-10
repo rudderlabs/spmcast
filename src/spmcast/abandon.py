@@ -8,7 +8,17 @@ from typing import Any
 
 from .config import WorkspaceConfig
 from .forge import GitHubForge
-from .git_utils import SEMVER_RE, SHA40_RE, commit_all, git, isolated_env, load_json, run, semver_tuple
+from .git_utils import (
+    SEMVER_RE,
+    SHA40_RE,
+    commit_all,
+    ensure_git_identity,
+    git,
+    isolated_env,
+    load_json,
+    run,
+    semver_tuple,
+)
 from .maintenance import public_base, source_line
 from .publish import (
     ABANDON_PREFIX,
@@ -208,6 +218,7 @@ def discard_public_side(
                             f"Untagged initial direct-push commit for {key} {version} cannot be reverted automatically; "
                             "finish tagging it or reset the empty destination repository"
                         )
+                    ensure_git_identity(repo)
                     git(repo, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []), head_sha)
                     if (repo / ".publication.json").exists():
                         restored = verify_tree(repo)
