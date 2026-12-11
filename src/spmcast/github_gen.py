@@ -337,13 +337,13 @@ jobs:
       read_scopes: ${{{{ steps.plan.outputs.read_scopes }}}}
     steps:
       - name: Checkout event ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .spmcast/work
           fetch-depth: 0
           persist-credentials: false
       - name: Checkout trusted default branch policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           path: .spmcast/trusted
@@ -366,7 +366,7 @@ jobs:
     if: needs.plan.outputs.policy == 'true'
     runs-on: ${{{{ needs.plan.outputs.policy_runner }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 {install_step}
@@ -383,7 +383,7 @@ jobs:
     if: vars.SPMCAST_RUN_LINT == 'true'
     runs-on: ${{{{ needs.plan.outputs.policy_runner }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -406,7 +406,7 @@ jobs:
       matrix:
         package: ${{{{ fromJSON(needs.plan.outputs.test) }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 {install_step}
@@ -432,12 +432,12 @@ jobs:
         package: ${{{{ fromJSON(needs.plan.outputs.export) }}}}
     steps:
       - name: Checkout event ref
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .spmcast/work
           persist-credentials: false
       - name: Checkout pinned trusted policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{{{ needs.plan.outputs.trusted_sha }}}}
           path: .spmcast/trusted
@@ -476,7 +476,7 @@ jobs:
     needs: [plan, policy, lint, test, export]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 {install_step}
@@ -558,12 +558,12 @@ jobs:
       bot_login: ${{{{ steps.meta.outputs.bot_login }}}}
       visibility: ${{{{ steps.meta.outputs.visibility }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           path: .spmcast/trusted
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{{{ inputs.source_sha }}}}
           path: .spmcast/release-source
@@ -606,12 +606,12 @@ jobs:
       pullRequest: ${{{{ steps.pub.outputs.pullRequest }}}}
       takeover: ${{{{ steps.pub.outputs.takeover }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{{{ needs.preflight.outputs.trusted_sha }}}}
           path: .spmcast/trusted
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{{{ inputs.source_sha }}}}
           path: .spmcast/release-source
@@ -698,7 +698,7 @@ jobs:
           printf '{{"result": "%s"}}\\n' "$JOB_STATUS" > "$RUNNER_TEMP/publication-job.json"
       - name: Upload publication evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: publication-${{{{ inputs.package }}}}-${{{{ inputs.version }}}}
           path: |
@@ -706,7 +706,7 @@ jobs:
             ${{{{ runner.temp }}}}/publication-job.json
       - name: Upload consumer verification evidence
         if: always() && steps.pub.outputs.status == 'published' && steps.pub.outputs.takeover != 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: customer-${{{{ inputs.package }}}}-${{{{ inputs.version }}}}
           path: ${{{{ runner.temp }}}}/customer-evidence
@@ -729,7 +729,7 @@ jobs:
       matrix: ${{{{ steps.plan.outputs.matrix }}}}
       broken: ${{{{ steps.plan.outputs.broken }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           fetch-depth: 0
@@ -805,12 +805,12 @@ jobs:
       wave4: ${{{{ steps.waves.outputs.wave4 }}}}
     steps:
       - name: Checkout release branch
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .spmcast/work
           persist-credentials: false
       - name: Checkout trusted default branch policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           path: .spmcast/trusted
@@ -922,7 +922,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           persist-credentials: false
@@ -933,7 +933,7 @@ jobs:
           RELEASE_PLAN: ${{{{ needs.intent.outputs.plan }}}}
         run: spmcast --root . --config "$CONFIG_PATH" batch-status --output-file "$RUNNER_TEMP/publication-status.json"
       - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: customer-publication-status
           path: ${{{{ runner.temp }}}}/publication-status.json
@@ -969,7 +969,7 @@ jobs:
       bot_login: ${{{{ steps.meta.outputs.bot_login }}}}
       visibility: ${{{{ steps.meta.outputs.visibility }}}}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           fetch-depth: 0
@@ -1038,7 +1038,7 @@ jobs:
       group: release-please-${{{{ needs.public.outputs.branch }}}}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           fetch-depth: 0
@@ -1112,7 +1112,7 @@ jobs:
       group: anchor
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           fetch-depth: 0
@@ -1162,7 +1162,7 @@ jobs:
       group: maintenance-branch
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: {branch}
           fetch-depth: 0

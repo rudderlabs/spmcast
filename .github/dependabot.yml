@@ -8,3 +8,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"
+    ignore:
+      - dependency-name: "googleapis/release-please-action"
+        update-types:
+          - "version-update:semver-major"
