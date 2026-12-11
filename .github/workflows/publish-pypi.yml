@@ -22,7 +22,6 @@ jobs:
     timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
-      already-published: ${{ steps.pypi.outputs.exists }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -58,21 +57,8 @@ jobs:
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Check whether this version is already on PyPI
-        id: pypi
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          status="$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/spmcast/${VERSION}/json")"
-          if [[ "${status}" == "200" ]]; then
-            echo "spmcast ${VERSION} is already on PyPI; publishing will be skipped."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build sdist and wheel
-        run: uv build
+        run: uv build --build-constraints .github/build-constraints.txt
 
       - name: Smoke-test built wheel and sdist
         env:
@@ -107,7 +93,6 @@ jobs:
   publish:
     name: Publish distributions to PyPI
     needs: build
-    if: needs.build.outputs.already-published != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -131,4 +116,4 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           attestations: true
-          skip-existing: false
+          skip-existing: true

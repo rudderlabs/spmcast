@@ -5,11 +5,20 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
+      exclude:
+        - "rudderlabs/*"
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
     groups:
+      security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
       codeql-action:
+        applies-to: version-updates
         patterns:
           - "github/codeql-action/*"
     ignore:
