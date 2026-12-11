@@ -1,0 +1,2 @@
+# Pinned build-backend version for reproducible PyPI release builds.
+setuptools==84.2.1
