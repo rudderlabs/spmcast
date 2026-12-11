@@ -175,8 +175,8 @@ spmcast rehearse
 | Stage | How to set up | Best for |
 | --- | --- | --- |
 | **Stage 1: Reference Blueprint** | Copy [template/](template/README.md) and customize `spmcast.json`. | Exploring the architecture or testing locally before adopting CI automation. |
-| **Stage 2: Packaged CLI + Ejected Workflows** | Run `spmcast generate-github --mode ejected` to commit self-contained workflows that call only the pinned `spmcast` CLI. | Organizations that want full local ownership of every workflow line and strict internal security review. |
-| **Stage 3: Packaged CLI + Reusable Workflows** | Run `spmcast generate-github --mode reusable --workflow-repo <org>/spmcast --workflow-ref v0.1.0` to generate 30-line caller workflows invoking [`.github/workflows/reusable-*.yml`](.github/workflows/reusable-publish.yml). | Teams that want minimal workflow boilerplate and one-line upgrades. |
+| **Stage 2: Packaged CLI + Ejected Workflows (Recommended)** | Run `spmcast generate-github --mode ejected` to commit self-contained workflows that call only the pinned `spmcast` CLI. | End-to-end migration of scattered SwiftPM repositories with full local ownership of every workflow line, zero cross-repo workflow trust coupling, and strict internal security review. |
+| **Stage 3: Packaged CLI + Reusable Workflows (Opt-in)** | Run `spmcast generate-github --mode reusable --workflow-repo rudderlabs/spmcast --workflow-ref v0.1.0` to generate 30-line caller workflows invoking [`.github/workflows/reusable-*.yml`](.github/workflows/reusable-publish.yml). | Teams that want minimal workflow boilerplate and one-line upgrades once version tags are published. |
 
 See [docs/workflows-and-security.md](docs/workflows-and-security.md) for GitHub App permissions, protected environments, secret wiring, and attaching Slack/SonarCloud/E2E hooks.
 
