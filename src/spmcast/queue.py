@@ -99,6 +99,8 @@ def queue_groups(config: WorkspaceConfig, forge: GitHubForge) -> list[dict[str, 
                 snapshot = json.loads(git(config.root, "show", f"{sha}:{path}"))
                 requested = snapshot["packages"][key].get("runner") or config.ci.default_runner
                 runner = config.validate_runner(requested, context=key)
+                # Publish selects Xcode from trusted policy, which can change after the tag.
+                # The release snapshot alone cannot tell us which Xcode published it.
                 group = groups.setdefault(
                     (runner, config.xcode_for(key)), {"runner": runner, "package": key, "items": []}
                 )

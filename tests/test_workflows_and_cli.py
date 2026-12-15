@@ -190,7 +190,12 @@ class WorkflowsAndCLITests(unittest.TestCase):
 
     def _assert_completion_toolchains(self, workflow: dict) -> None:
         jobs = workflow["jobs"]
-        self.assertIn("queue --plan-runners", jobs["toolchains"]["steps"][-1]["run"])
+        planner = jobs["toolchains"]["steps"]
+        plan = next(step["run"] for step in planner if step.get("id") == "plan")
+        self.assertIn('queue --plan-runners --plan-file "$RUNNER_TEMP/queue-plan.json"', plan)
+        self.assertEqual(planner[-1]["with"]["name"], "queue-plan-${{ github.run_attempt }}")
+        self.assertEqual(planner[-1]["with"]["path"], "${{ runner.temp }}/queue-plan.json")
+        self.assertNotIn("QUEUE_GROUP", json.dumps(workflow))
         inspect = jobs["inspect"]
         self.assertEqual(inspect["runs-on"], "${{ matrix.runner }}")
         self.assertEqual(inspect["strategy"]["matrix"], "${{ fromJSON(needs.toolchains.outputs.groups) }}")
@@ -201,9 +206,49 @@ class WorkflowsAndCLITests(unittest.TestCase):
         check = next(i for i, cmd in enumerate(commands) if "queue --group-output" in cmd)
         self.assertLess(select, check)
         self.assertEqual(inspect["steps"][select]["env"]["PACKAGE"], "${{ matrix.package }}")
-        self.assertEqual(inspect["steps"][check]["env"]["QUEUE_GROUP"], "${{ toJSON(matrix) }}")
-        self.assertIn("queue --collect", next(s["run"] for s in jobs["pending"]["steps"] if s.get("id") == "plan"))
+        self.assertEqual(inspect["env"]["GROUP_INDEX"], "${{ matrix.index }}")
+        self.assertIn('--group-index "$GROUP_INDEX"', commands[check])
+        for job, mode in ((inspect, "--group-output"), (jobs["pending"], "--collect")):
+            steps = job["steps"]
+            download = next(
+                i for i, step in enumerate(steps)
+                if step.get("with", {}).get("name") == "queue-plan-${{ needs.toolchains.outputs.attempt }}"
+            )
+            self.assertTrue(steps[download]["uses"].startswith("actions/download-artifact@"))
+            self.assertEqual(steps[download]["with"]["path"], "${{ runner.temp }}")
+            command = next(step["run"] for step in steps[download + 1:] if "queue " + mode in step.get("run", ""))
+            self.assertIn('--plan-file "$RUNNER_TEMP/queue-plan.json"', command)
         self.assertEqual(jobs["complete"]["needs"], "pending")
+
+    def test_large_queue_plan_stays_out_of_the_matrix_and_environment(self) -> None:
+        items = [{"package": "core", "version": f"1.0.{i}", "source_sha": "a" * 40} for i in range(2000)]
+        groups = [{"runner": "macos-15", "package": "core", "items": items}]
+        self.assertGreater(len(json.dumps(groups, separators=(",", ":"))), 128 * 1024)
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stdout", new_callable=io.StringIO):
+            plan = Path(tmp) / "queue-plan.json"
+            output = Path(tmp) / "output"
+            result = Path(tmp) / "queue-0.json"
+            cmd = ["--root", str(TEMPLATE_DIR), "queue", "--plan-file", str(plan)]
+            with (
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True),
+                patch("spmcast.cli.queue_groups", return_value=groups),
+                patch("spmcast.cli.git", return_value="b" * 40),
+            ):
+                self.assertEqual(cli_main(cmd + ["--plan-runners"]), 0)
+                self.assertEqual(json.loads(plan.read_text()), groups)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["groups"]), {
+                    "include": [{"index": 0, "package": "core", "runner": "macos-15"}]
+                })
+                check = cmd + ["--group-output", str(result), "--group-index"]
+                with patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertEqual(cli_main(check + ["-1"]), 1)
+                with patch("spmcast.cli.discover_queue", return_value=([items[-1]], [])) as discover:
+                    self.assertEqual(cli_main(check + ["0"]), 0)
+                    self.assertEqual(discover.call_args.kwargs["group"], groups[0])
+                self.assertEqual(cli_main(cmd + ["--collect", tmp]), 0)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["matrix"]), {"include": [items[-1]]})
 
     def test_all_reusable_workflows_are_valid_yaml_with_workflow_call(self) -> None:
         reusable_files = sorted(WORKFLOWS_DIR.glob("reusable-*.yml"))

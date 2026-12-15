@@ -27,6 +27,7 @@ from .forge import GitHubForge
 from .git_utils import (
     append_github_summary,
     git,
+    load_json,
     run,
     write_github_output,
     write_json,
@@ -207,10 +208,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # queue
     p_queue = sub.add_parser("queue", help="Discover pending publications in DAG order")
+    p_queue.add_argument("--plan-file", type=Path, help="Release groups shared by the queue jobs")
+    p_queue.add_argument("--group-index", type=int, help="Zero-based group in the plan to inspect")
     modes = p_queue.add_mutually_exclusive_group()
     modes.add_argument("--plan-runners", action="store_true", help="Group releases by publish toolchain")
-    modes.add_argument("--group-output", type=Path, help="Check QUEUE_GROUP and save its result")
-    modes.add_argument("--collect", type=Path, help="Combine results against the original QUEUE_GROUPS plan")
+    modes.add_argument("--group-output", type=Path, help="Save the selected group result")
+    modes.add_argument("--collect", type=Path, help="Combine group results against the original plan")
 
     # batch-status
     p_bs = sub.add_parser("batch-status", help="Summarize batch publication job artifacts")
@@ -537,21 +540,33 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if cmd == "queue":
+        if (args.plan_runners or args.group_output or args.collect) and not args.plan_file:
+            raise ValueError("Grouped queue operations require --plan-file")
         if args.plan_runners:
             groups = queue_groups(config, GitHubForge())
+            write_json(args.plan_file, groups)
+            # Only scheduling data belongs in the Actions matrix. Release history can be large.
+            matrix = [
+                {"index": index, "runner": group["runner"], "package": group.get("package", "")}
+                for index, group in enumerate(groups)
+            ]
             write_github_output({
-                "groups": json.dumps({"include": groups}, separators=(",", ":")),
+                "groups": json.dumps({"include": matrix}, separators=(",", ":")),
                 "trusted_sha": git(config.root, "rev-parse", "HEAD"),
             })
-            _emit(groups)
+            _emit(matrix)
             return 0
-        if args.group_output:
-            group = json.loads(os.environ["QUEUE_GROUP"])
-            pending, skipped = discover_queue(config, group=group)
-            write_json(args.group_output, {"pending": pending, "skipped": skipped})
-            return 0
-        if args.collect:
-            pending, skipped = collect_queue(config, args.collect, json.loads(os.environ["QUEUE_GROUPS"])["include"])
+        if args.group_output or args.collect:
+            groups = load_json(args.plan_file)
+            if not isinstance(groups, list) or not groups:
+                raise ValueError("Expected a non-empty queue plan")
+            if args.group_output:
+                if args.group_index is None or not 0 <= args.group_index < len(groups):
+                    raise ValueError("Expected a valid --group-index for the queue plan")
+                pending, skipped = discover_queue(config, group=groups[args.group_index])
+                write_json(args.group_output, {"pending": pending, "skipped": skipped})
+                return 0
+            pending, skipped = collect_queue(config, args.collect, groups)
         else:
             pending, skipped = discover_queue(config)
         broken = [s for s in skipped if s.get("status") == "incomplete"]

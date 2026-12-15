@@ -102,9 +102,11 @@ jobs:
 
 ### Completion checks
 
-The completion workflow groups releases by publish runner and Xcode version. The source commit can request a runner from the trusted allowlist. The trusted configuration supplies the default runner and Xcode selection. Each group checks its source tags again before verifying exports. The workflow collects all group results and restores dependency order before publishing pending items.
+Publishing and completion use the same toolchain policy. The release commit can request a runner from the current allowlist. The trusted default branch supplies the fallback runner, Xcode version and installation path. Each run pins its own trusted policy commit. If the Xcode setting changes, verification of an older release uses the new setting. If the export changes, verification reports the release as incomplete.
 
-SwiftPM evaluates the manifest with only the toolchain, path, home, temporary directory, and locale settings. Keep the manifest independent of machine-specific values. Pin Xcode when a release depends on a particular toolchain. A changed tag or mismatched export marks the item incomplete. If a group result is missing, the workflow stops before publication.
+The completion workflow saves the release list as a queue plan artifact. The job matrix carries only the runner, a representative package for Xcode selection, and the group index. Each group checks its source tags again before verifying exports. The collector checks the results against the same plan and restores dependency order before publishing pending items.
+
+SwiftPM evaluates the manifest with only the toolchain, path, home, temporary directory, and locale settings. Keep the manifest independent of machine-specific values. If a release depends on a specific Xcode version, pin it in the trusted configuration and check older exports before changing it. A changed source tag marks the item incomplete. If a group result is missing, the workflow stops before publication.
 
 ### `direct-push` (Faster for internal or single-maintainer repositories)
 

@@ -717,12 +717,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 {install_step}
-      - name: Group source releases by publish runner and Xcode
+      - name: Group releases by allowed runner and trusted Xcode
         id: plan
         env:
           CONFIG_PATH: "{config_rel}"
           GH_TOKEN: ${{{{ github.token }}}}
-        run: spmcast --root . --config "$CONFIG_PATH" queue --plan-runners
+        run: spmcast --root . --config "$CONFIG_PATH" queue --plan-runners --plan-file "$RUNNER_TEMP/queue-plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-plan-${{{{ github.run_attempt }}}}
+          path: ${{{{ runner.temp }}}}/queue-plan.json
+          if-no-files-found: error
+          retention-days: 1
 
   inspect:
     needs: toolchains
@@ -732,7 +738,7 @@ jobs:
     runs-on: ${{{{ matrix.runner }}}}
     environment: {env_name}
     env:
-      GROUP_INDEX: ${{{{ strategy.job-index }}}}
+      GROUP_INDEX: ${{{{ matrix.index }}}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -740,6 +746,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 {install_step}
+      - name: Download the queue plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: queue-plan-${{{{ needs.toolchains.outputs.attempt }}}}
+          path: ${{{{ runner.temp }}}}
       - name: Select the publish toolchain
         if: matrix.package != ''
         env:
@@ -769,14 +780,13 @@ jobs:
       - name: Check publications against fresh exports
         env:
           CONFIG_PATH: "{config_rel}"
-          QUEUE_GROUP: ${{{{ toJSON(matrix) }}}}
           GH_TOKEN: ${{{{ steps.meta.outputs.visibility == 'private' && steps.read_token.outputs.token || github.token }}}}
           SPMCAST_READ_TOKEN: ${{{{ steps.read_token.outputs.token }}}}
-        run: spmcast --root . --config "$CONFIG_PATH" queue --group-output "$RUNNER_TEMP/queue-$GROUP_INDEX.json"
+        run: spmcast --root . --config "$CONFIG_PATH" queue --group-output "$RUNNER_TEMP/queue-$GROUP_INDEX.json" --plan-file "$RUNNER_TEMP/queue-plan.json" --group-index "$GROUP_INDEX"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: queue-${{{{ needs.toolchains.outputs.attempt }}}}-${{{{ strategy.job-index }}}}
-          path: ${{{{ runner.temp }}}}/queue-${{{{ strategy.job-index }}}}.json
+          name: queue-${{{{ needs.toolchains.outputs.attempt }}}}-${{{{ matrix.index }}}}
+          path: ${{{{ runner.temp }}}}/queue-${{{{ matrix.index }}}}.json
           overwrite: true
           if-no-files-found: error
           retention-days: 1
@@ -799,12 +809,16 @@ jobs:
           pattern: queue-${{{{ needs.toolchains.outputs.attempt }}}}-*
           path: ${{{{ runner.temp }}}}/queue
           merge-multiple: true
+      - name: Download the queue plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: queue-plan-${{{{ needs.toolchains.outputs.attempt }}}}
+          path: ${{{{ runner.temp }}}}
       - name: Restore dependency order across runners
         id: plan
         env:
           CONFIG_PATH: "{config_rel}"
-          QUEUE_GROUPS: ${{{{ needs.toolchains.outputs.groups }}}}
-        run: spmcast --root . --config "$CONFIG_PATH" queue --collect "$RUNNER_TEMP/queue"
+        run: spmcast --root . --config "$CONFIG_PATH" queue --collect "$RUNNER_TEMP/queue" --plan-file "$RUNNER_TEMP/queue-plan.json"
       - if: steps.plan.outputs.broken == 'true'
         run: |
           echo "Some queue items are incomplete; remaining valid items still proceed."
