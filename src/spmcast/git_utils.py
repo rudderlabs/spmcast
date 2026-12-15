@@ -61,6 +61,11 @@ def git(repo: Path | str, *args: str | Path, env: Mapping[str, str] | None = Non
     return run(["git", "-C", str(repo), *args], env=env)
 
 
+def exact_ref(repo: Path, ref: str) -> str:
+    """Resolve a full ref without Git's fallback to similarly named tags."""
+    return git(repo, "show-ref", "--verify", "--hash", ref)
+
+
 def git_probe(repo: Path | str, *args: str | Path, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return probe(["git", "-C", str(repo), *args], env=env)
 

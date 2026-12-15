@@ -8,7 +8,7 @@ import tempfile
 from typing import Any
 
 from .config import WorkspaceConfig
-from .git_utils import SEMVER_RE, commit_all, git, line_tuple, semver_tuple
+from .git_utils import SEMVER_RE, commit_all, exact_ref, git, line_tuple, semver_tuple
 
 MAINTENANCE_BRANCH_RE = re.compile(r"release/([a-z][a-z0-9-]*)-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x\Z")
 
@@ -39,7 +39,7 @@ def branch_ref(root: Path, branch: str) -> str:
 
 def _is_ancestor(root: Path, sha: str, ref: str) -> bool:
     try:
-        tip = git(root, "show-ref", "--verify", "--hash", ref)
+        tip = exact_ref(root, ref)
         git(root, "merge-base", "--is-ancestor", sha, tip)
         return True
     except RuntimeError:

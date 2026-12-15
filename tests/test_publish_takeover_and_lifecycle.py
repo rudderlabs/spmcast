@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from spmcast.abandon import check_abandon, discard_public_side, rollback_monorepo_side
 from spmcast.anchor import validate_anchor
@@ -25,7 +26,7 @@ from spmcast.publish import (
     verify_merged,
     verify_tree,
 )
-from spmcast.queue import discover_queue, summarize_batch_status
+from spmcast.queue import discover_queue, release_state, summarize_batch_status
 from spmcast.rehearse import LocalModeledForge, _init_bare_remote
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "template"
@@ -69,6 +70,30 @@ class PublicationAndLifecycleTests(unittest.TestCase):
                     source_line(cfg, "core", other, "1.0.0")
                 with self.assertRaisesRegex(ValueError, "Tag conflicts"):
                     validate_anchor(cfg, "core", "1.0.0", main)
+
+    def test_queue_requires_the_exact_destination_tracking_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("spmcast.queue.verify_merged") as verify:
+            work, _, cfg, forge, _ = self._setup_workspace(Path(tmp))
+            git(work, "commit", "--allow-empty", "-m", "unmerged publication")
+            sha = git(work, "rev-parse", "HEAD")
+            git(work, "tag", "1.0.0", sha)
+            git(work, "tag", "origin/main", sha)
+
+            def state():
+                return release_state(cfg, forge, work, "core", "1.0.0", sha, [{"tag_name": "1.0.0"}], "main")
+
+            # A tag named origin/main cannot replace a branch that lacks the publication.
+            with self.assertRaises(RuntimeError):
+                state()
+            git(work, "update-ref", "-d", "refs/remotes/origin/main")
+            git(work, "tag", "refs/remotes/origin/main", sha)
+            with self.assertRaises(RuntimeError):
+                state()
+            verify.assert_not_called()
+
+            git(work, "update-ref", "refs/remotes/origin/main", sha)
+            self.assertIsNone(state())
+            verify.assert_called_once_with(work, cfg, "core", "1.0.0", sha)
 
     @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
     def test_rejects_self_consistent_publication_against_original_commit(self) -> None:

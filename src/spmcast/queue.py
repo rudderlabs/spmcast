@@ -7,7 +7,7 @@ from typing import Any
 
 from .config import WorkspaceConfig
 from .forge import GitHubForge
-from .git_utils import SEMVER_RE, SHA40_RE, git, isolated_env, load_json, run, semver_tuple
+from .git_utils import SEMVER_RE, SHA40_RE, exact_ref, git, isolated_env, load_json, run, semver_tuple
 from .maintenance import public_base, source_line
 from .publish import abandon_state, find_live_pr, find_prs, is_pr_discarded, verify_merged
 
@@ -30,7 +30,8 @@ def release_state(
         git(repo, "checkout", "--detach", f"refs/tags/{version}")
         if base is None:
             raise ValueError("Cannot verify a publication outside an approved source branch")
-        git(repo, "merge-base", "--is-ancestor", git(repo, "rev-parse", "HEAD"), f"refs/remotes/origin/{base}")
+        tip = exact_ref(repo, f"refs/remotes/origin/{base}")
+        git(repo, "merge-base", "--is-ancestor", "HEAD", tip)
         verify_merged(repo, config, key, version, sha)
         matches = [r for r in public_releases if r["tag_name"] == version]
         if matches:

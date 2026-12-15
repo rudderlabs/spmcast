@@ -13,6 +13,7 @@ from .git_utils import (
     SHA40_RE,
     commit_all,
     ensure_git_identity,
+    exact_ref,
     git,
     isolated_env,
     load_json,
@@ -163,7 +164,7 @@ def revert_merged_public_pr(
         if not SHA40_RE.fullmatch(sha or ""):
             raise ValueError("Publication PR merge commit SHA is missing")
         git(repo, "fetch", "--no-tags", "origin", sha)
-        git(repo, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{base}")
+        git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
         git(repo, "checkout", "-b", branch, f"refs/remotes/origin/{base}")
         parents = git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
         git(repo, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []), sha)

@@ -20,6 +20,7 @@ from .git_utils import (
     commit_all,
     configure_mirrors,
     ensure_git_identity,
+    exact_ref,
     file_hashes,
     file_lock,
     git,
@@ -407,7 +408,7 @@ def _reviewed_commit(
         git(repo, "checkout", "--detach", sha)
         if pr["merged"]:
             verify_merged(repo, source_config, key, version, source_sha)
-            git(repo, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{base}")
+            git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
             return sha, pr
         if verify_tree(repo) != prepare(False):
             raise ValueError("Open publication PR differs from approved export")
@@ -817,7 +818,7 @@ def publish_package(
                 raise ValueError("Existing tag conflicts with source, version, or file hashes") from error
             sha = git(repo, "rev-parse", "HEAD")
             if effective_strategy == "reviewed-pr":
-                git(repo, "merge-base", "--is-ancestor", sha, f"refs/remotes/origin/{base}")
+                git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
         elif effective_strategy == "reviewed-pr":
             missing_dep = _check_external_dependencies_ready(
                 trusted_config, src_pkg, mirror_map=effective_mirrors, dependency_config=src_cfg
