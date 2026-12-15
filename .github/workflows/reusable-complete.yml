@@ -5,15 +5,9 @@ on:
       environment:
         type: string
         default: "spm-release"
-      spmcast_version:
-        type: string
-        default: "0.1.0"
       config_path:
         type: string
         default: "spmcast.json"
-    secrets:
-      RELEASE_PRIVATE_KEY:
-        required: true
     outputs:
       pending:
         value: ${{ jobs.pending.outputs.pending }}
@@ -24,26 +18,76 @@ on:
 permissions:
   contents: read
 jobs:
-  pending:
+  toolchains:
     if: vars.RELEASES_ENABLED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      pending: ${{ steps.plan.outputs.pending }}
-      broken: ${{ steps.plan.outputs.broken }}
-      broken_items: ${{ steps.plan.outputs.broken_items }}
+      groups: ${{ steps.plan.outputs.groups }}
+      attempt: ${{ github.run_attempt }}
+      trusted_sha: ${{ steps.plan.outputs.trusted_sha }}
     steps:
-      - name: Checkout trusted default branch
+      - name: Checkout trusted policy commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
+      - name: Group releases by allowed runner and trusted Xcode
+        id: plan
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          GH_TOKEN: ${{ github.token }}
+        run: spmcast --root . --config "$CONFIG_PATH" queue --plan-runners --plan-file "$RUNNER_TEMP/queue-plan.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/queue-plan.json
+          if-no-files-found: error
+          retention-days: 1
+
+  inspect:
+    needs: toolchains
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.toolchains.outputs.groups) }}
+    runs-on: ${{ matrix.runner }}
+    environment: ${{ inputs.environment }}
+    env:
+      GROUP_INDEX: ${{ matrix.index }}
+    steps:
+      - name: Checkout trusted policy commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.toolchains.outputs.trusted_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
+      - name: Download the queue plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: queue-plan-${{ needs.toolchains.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Select the publish toolchain
+        if: matrix.package != ''
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+          PACKAGE: ${{ matrix.package }}
+        run: spmcast --root . --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - name: Read trusted workspace metadata
         id: meta
         env:
@@ -65,13 +109,57 @@ jobs:
           repositories: ${{ steps.meta.outputs.allowlist_repositories }}
           permission-contents: read
           permission-pull-requests: read
-      - name: Discover pending publications in topological DAG order
-        id: plan
+      - name: Check publications against fresh exports
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
           GH_TOKEN: ${{ steps.meta.outputs.visibility == 'private' && steps.read_token.outputs.token || github.token }}
           SPMCAST_READ_TOKEN: ${{ steps.read_token.outputs.token }}
-        run: spmcast --root . --config "$CONFIG_PATH" queue
+        run: spmcast --root . --config "$CONFIG_PATH" queue --group-output "$RUNNER_TEMP/queue-$GROUP_INDEX.json" --plan-file "$RUNNER_TEMP/queue-plan.json" --group-index "$GROUP_INDEX"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-${{ needs.toolchains.outputs.attempt }}-${{ matrix.index }}
+          path: ${{ runner.temp }}/queue-${{ matrix.index }}.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+  pending:
+    needs: [toolchains, inspect]
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      pending: ${{ steps.plan.outputs.pending }}
+      broken: ${{ steps.plan.outputs.broken }}
+      broken_items: ${{ steps.plan.outputs.broken_items }}
+    steps:
+      - name: Checkout trusted policy commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.toolchains.outputs.trusted_sha }}
+          persist-credentials: false
+      - name: Install spmcast
+        env:
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: queue-${{ needs.toolchains.outputs.attempt }}-*
+          path: ${{ runner.temp }}/queue
+          merge-multiple: true
+      - name: Download the queue plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: queue-plan-${{ needs.toolchains.outputs.attempt }}
+          path: ${{ runner.temp }}
+      - name: Restore dependency order across runners
+        id: plan
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: spmcast --root . --config "$CONFIG_PATH" queue --collect "$RUNNER_TEMP/queue" --plan-file "$RUNNER_TEMP/queue-plan.json"
       - name: Flag broken items without blocking other packages
         if: steps.plan.outputs.broken == 'true'
         run: |
@@ -92,7 +180,4 @@ jobs:
       version: ${{ matrix.version }}
       source_sha: ${{ matrix.source_sha }}
       environment: ${{ inputs.environment }}
-      spmcast_version: ${{ inputs.spmcast_version }}
       config_path: ${{ inputs.config_path }}
-    secrets:
-      RELEASE_PRIVATE_KEY: ${{ secrets.RELEASE_PRIVATE_KEY }}

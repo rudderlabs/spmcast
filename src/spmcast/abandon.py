@@ -13,13 +13,14 @@ from .git_utils import (
     SHA40_RE,
     commit_all,
     ensure_git_identity,
+    exact_ref,
     git,
     isolated_env,
     load_json,
     run,
     semver_tuple,
 )
-from .maintenance import public_base, source_line
+from .maintenance import branch_ref, public_base, source_line
 from .publish import (
     ABANDON_PREFIX,
     ROLL_FORWARD_MSG,
@@ -105,11 +106,7 @@ def check_abandon(
 
     branch = source_line(config, key, sha, version)
     if not matching and config.publication.release_provider == "release-please":
-        manifest_ref = (
-            f"origin/{branch}"
-            if git(config.root, "for-each-ref", f"refs/remotes/origin/{branch}")
-            else branch
-        )
+        manifest_ref = branch_ref(config.root, branch)
         released = json.loads(git(config.root, "show", f"{manifest_ref}:.release-please-manifest.json")).get(pkg.path)
         if released != version:
             raise ValueError(
@@ -167,8 +164,8 @@ def revert_merged_public_pr(
         if not SHA40_RE.fullmatch(sha or ""):
             raise ValueError("Publication PR merge commit SHA is missing")
         git(repo, "fetch", "--no-tags", "origin", sha)
-        git(repo, "merge-base", "--is-ancestor", sha, f"origin/{base}")
-        git(repo, "checkout", "-b", branch, f"origin/{base}")
+        git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
+        git(repo, "checkout", "-b", branch, f"refs/remotes/origin/{base}")
         parents = git(repo, "rev-list", "--parents", "-n", "1", sha).split()[1:]
         git(repo, "revert", "--no-edit", *(["-m", "1"] if len(parents) > 1 else []), sha)
 
@@ -322,11 +319,7 @@ def rollback_monorepo_side(
         message = config.render_text("discardCommit", key=key, component=component, version=version, sha=sha)
         with tempfile.TemporaryDirectory(prefix="spmcast-discard-") as temp_dir:
             work = Path(temp_dir) / "line"
-            base_ref = (
-                f"origin/{branch}"
-                if git(config.root, "for-each-ref", f"refs/remotes/origin/{branch}")
-                else branch
-            )
+            base_ref = branch_ref(config.root, branch)
             git(config.root, "worktree", "add", "--quiet", "--detach", work, base_ref)
             try:
                 parents = git(config.root, "rev-list", "--parents", "-n", "1", sha).split()[1:]

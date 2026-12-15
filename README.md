@@ -26,7 +26,7 @@ Source Monorepo (one Package.swift, one CI, atomic cross-package PRs)
 
 ## Key Capabilities
 
-- **Zero runtime dependencies:** Pure Python 3.10+ standard library CLI. Planning, DAG wave ordering, queue inspection, and anchor validation run on cheap Linux (`ubuntu-latest`) runners while Swift/Xcode builds run on macOS.
+- **Zero runtime dependencies:** Pure Python 3.10+ standard library CLI. Planning, dependency ordering, and anchor validation run on Linux. Queue verification uses each package’s publish runner and Xcode selection.
 - **Arbitrary package DAGs:** Supports multi-level internal package dependencies (`CoreKit -> NetworkingKit -> AnalyticsKit`) with topological wave ordering and dependency-readiness gates (`awaiting_dependency`).
 - **Multi-target and multi-product packages:** Supports both concise single-target packages (`"target": "CoreKit"`) and multi-target/multi-product packages with `.process`/`.copy` resources and `swiftSettings`.
 - **Safe shared-code vendoring:** Automatically enforces Swift `package`/`internal` access on shared targets (blocking accidental `public`/`open` API leaks) and tracks changes via reviewed `shared-source.json` markers.
@@ -63,16 +63,12 @@ uv tool install --editable ./spmcast
 PYTHONPATH=./spmcast/src python3 -m spmcast --help
 ```
 
-### Once published to PyPI
+### Install a reviewed revision
+
+Use a full commit SHA from this repository for automated installs.
 
 ```bash
-# Ephemeral execution with uvx
-uvx spmcast --help
-
-# Persistent CLI install with pipx or pip
-pipx install spmcast
-# or
-pip install spmcast
+pip install "git+https://github.com/rudderlabs/spmcast.git@$REVIEWED_SHA"
 ```
 
 ---
@@ -176,7 +172,7 @@ spmcast rehearse
 | --- | --- | --- |
 | **Stage 1: Reference Blueprint** | Copy [template/](template/README.md) and customize `spmcast.json`. | Exploring the architecture or testing locally before adopting CI automation. |
 | **Stage 2: Packaged CLI + Ejected Workflows (Recommended)** | Run `spmcast generate-github --mode ejected` to commit self-contained workflows that call only the pinned `spmcast` CLI. | End-to-end migration of scattered SwiftPM repositories with full local ownership of every workflow line, zero cross-repo workflow trust coupling, and strict internal security review. |
-| **Stage 3: Packaged CLI + Reusable Workflows (Opt-in)** | Run `spmcast generate-github --mode reusable --workflow-repo rudderlabs/spmcast --workflow-ref v0.1.0` to generate 30-line caller workflows invoking [`.github/workflows/reusable-*.yml`](.github/workflows/reusable-publish.yml). | Teams that want minimal workflow boilerplate and one-line upgrades once version tags are published. |
+| **Stage 3: Packaged CLI + Reusable Workflows (Opt-in)** | Run `spmcast generate-github --mode reusable --workflow-repo rudderlabs/spmcast` to generate 30-line caller workflows invoking [`.github/workflows/reusable-*.yml`](.github/workflows/reusable-publish.yml). | Teams that want minimal workflow boilerplate and upgrades pinned to reviewed commit SHAs. |
 
 See [docs/workflows-and-security.md](docs/workflows-and-security.md) for GitHub App permissions, protected environments, secret wiring, and attaching Slack/SonarCloud/E2E hooks.
 

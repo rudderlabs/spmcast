@@ -29,3 +29,20 @@ SPMCAST_RUN_SWIFT_TESTS=1 PYTHONPATH=src python3 -m unittest discover -s tests -
 - Add regression tests for bug fixes and security-boundary changes.
 - Use a Conventional Commit PR title, such as `fix: preserve package versions`. Keep that title as the squash commit subject so Release Please can read it.
 - Verify that `spmcast --root template check` and the test suite pass before opening a pull request.
+
+## Refreshing the starter after a squash merge
+
+Before the first hosted run, pin the starter to the reviewed squash commit on `main`. A pull request commit can disappear after a squash merge. The PyPI build updates its own copy of the pin only.
+
+1. Fetch `origin/main` and set `REVIEWED_SHA` to the full squash commit SHA.
+2. Run these commands from the repository root on a follow-up branch.
+
+```bash
+set -e
+git merge-base --is-ancestor "$REVIEWED_SHA" "$(git show-ref --verify --hash refs/remotes/origin/main)"
+git rev-parse --verify "$REVIEWED_SHA^{commit}" > src/spmcast/assets/workflow-sha.txt
+PYTHONPATH=src python3 -m spmcast --root template generate-github --mode reusable --no-issue-forms
+```
+
+3. Update the example in `docs/workflows-and-security.md` to the same SHA.
+4. Review the pin, all seven starter workflows, and the example together. Run the workflow tests before submitting the follow-up.
