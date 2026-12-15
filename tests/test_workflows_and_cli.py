@@ -305,6 +305,8 @@ class WorkflowsAndCLITests(unittest.TestCase):
             shutil.copytree(TEMPLATE_DIR, work, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
             cfg = load_config(work)
             self.assertRegex(DEFAULT_WORKFLOW_SHA, r"^[0-9a-f]{40}$")
+            example = (REPO_ROOT / "docs/workflows-and-security.md").read_text()
+            self.assertIn(f"reusable-publish.yml@{DEFAULT_WORKFLOW_SHA}", example)
             for ref in ("main", "v0.1.0", "a" * 39, "a" * 40 + "\n"):
                 with self.assertRaisesRegex(ValueError, "commit SHA"):
                     write_workflow_files(cfg, workflow_ref=ref)
@@ -317,6 +319,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
                     guidance = " ".join(json.loads(output.getvalue())["requiredSetup"])
                 self.assertIn("required reviewers on the spm-release", guidance)
                 self.assertIn("release/**", guidance)
+                self.assertIn("clone the pinned CLI source without release credentials", guidance)
                 for name in MANAGED_WORKFLOWS:
                     content = (work / ".github/workflows" / name).read_text()
                     self.assertIn("@" + DEFAULT_WORKFLOW_SHA, content)

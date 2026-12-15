@@ -646,6 +646,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             "mode": args.mode,
             "written": written,
             "requiredSetup": [
+                "Verify that all runners can clone the pinned CLI source without release credentials.",
                 f"Configure required reviewers on the {config.publication.environment} environment.",
                 "Restrict creation and updates of release/** branches to release maintainers with a ruleset.",
             ],

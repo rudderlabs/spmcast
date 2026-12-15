@@ -38,6 +38,12 @@ Create (or reuse) a GitHub App installed on the monorepo and every publication r
   - When `publication.visibility` is `"private"`, release workflows mint a **read-only** token (`SPMCAST_READ_TOKEN`, `permission-contents: read`) scoped strictly to allowlisted upstream internal dependencies for `swift build`, `xcodebuild`, `verify-consumer`, `queue`, and `abandon`, and a separate **single-destination write** token (`GH_TOKEN`) used only for branch/PR/tag/release writes. Build subprocesses never receive the write `GH_TOKEN`, and the Git credential helper scopes `SPMCAST_READ_TOKEN` to approved HTTPS hosts and repository paths only.
   - For private CI `export-check` builds on trusted branch `push` runs (which run outside the protected `spm-release` release environment), configure a separate read-only GitHub App (`Contents: Read` only): store its Client ID in repository variable `PRIVATE_CI_READ_APP_CLIENT_ID` and its private key in repository secret `PRIVATE_READ_PRIVATE_KEY`. Each matrix export job mints a per-package read-only token scoped only to that package's trusted upstream dependency closure. On pull requests or when `PRIVATE_CI_READ_APP_CLIENT_ID` is unset, private CI emits a notice and runs `export-check --no-build` (manifest and export validation without private build credentials).
 
+## Before enabling hosted workflows
+
+Both modes install the CLI with an anonymous HTTPS Git clone. The caller checkout does not authenticate that clone. For the default setup, wait until `rudderlabs/spmcast` is public and the pinned commit is on `main`. Until then, use a local checkout and `spmcast rehearse`. Do not pass a release key to the install step.
+
+For an internal mirror, use runners that already have read access to that mirror. Set `--workflow-repo` and `--workflow-ref` for reusable workflows, or `--cli-spec` for ejected workflows. Check access from every runner, including pull request jobs.
+
 ## Choosing Reusable (Stage 3) vs. Ejected (Stage 2) Workflows
 
 ### Stage 3: Thin Reusable Callers
