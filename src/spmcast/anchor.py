@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .config import WorkspaceConfig
 from .git_utils import SEMVER_RE, SHA40_RE, git
+from .maintenance import branch_ref
 
 
 def validate_anchor(config: WorkspaceConfig, key: str, version: str, sha: str) -> str:
@@ -15,12 +16,7 @@ def validate_anchor(config: WorkspaceConfig, key: str, version: str, sha: str) -
         raise ValueError(f"SHA must be a full 40-character commit SHA, got {sha!r}")
 
     default_branch = config.repository.default_branch
-    branch_ref = (
-        f"origin/{default_branch}"
-        if git(config.root, "for-each-ref", f"refs/remotes/origin/{default_branch}")
-        else default_branch
-    )
-    git(config.root, "merge-base", "--is-ancestor", sha, branch_ref)
+    git(config.root, "merge-base", "--is-ancestor", sha, branch_ref(config.root, default_branch))
 
     vf = pkg.version_check.version_file
     if vf:

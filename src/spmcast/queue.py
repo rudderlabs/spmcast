@@ -9,7 +9,7 @@ from .config import WorkspaceConfig
 from .forge import GitHubForge
 from .git_utils import SEMVER_RE, SHA40_RE, git, isolated_env, load_json, run, semver_tuple
 from .maintenance import public_base, source_line
-from .publish import abandon_state, find_live_pr, find_prs, is_pr_discarded, verify_tree
+from .publish import abandon_state, find_live_pr, find_prs, is_pr_discarded, verify_merged
 
 FAILURES = (ValueError, RuntimeError, OSError, KeyError)
 WAITING_STATES = ("awaiting_review", "awaiting_dependency", "awaiting_takeover")
@@ -28,11 +28,10 @@ def release_state(
     """Return None when complete, or the pending/waiting state string."""
     if git(repo, "for-each-ref", "--format=%(refname)", f"refs/tags/{version}"):
         git(repo, "checkout", "--detach", f"refs/tags/{version}")
-        provenance = verify_tree(repo)
-        if provenance["sourceCommit"] != sha or provenance["package"] != key or provenance["version"] != version:
-            raise ValueError("Published tag conflicts with source release intent")
-        if base:
-            git(repo, "merge-base", "--is-ancestor", git(repo, "rev-parse", "HEAD"), f"origin/{base}")
+        if base is None:
+            raise ValueError("Cannot verify a publication outside an approved source branch")
+        git(repo, "merge-base", "--is-ancestor", git(repo, "rev-parse", "HEAD"), f"refs/remotes/origin/{base}")
+        verify_merged(repo, config, key, version, sha)
         matches = [r for r in public_releases if r["tag_name"] == version]
         if matches:
             if len(matches) != 1 or matches[0].get("draft"):

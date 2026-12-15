@@ -2,10 +2,6 @@ name: Reusable PR & Push CI
 on:
   workflow_call:
     inputs:
-      spmcast_version:
-        description: Pinned spmcast version
-        type: string
-        default: "0.1.0"
       config_path:
         description: Path to spmcast.json
         type: string
@@ -50,13 +46,17 @@ jobs:
       - name: Checkout trusted default branch policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
           path: .spmcast/trusted
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - id: plan
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
@@ -84,8 +84,12 @@ jobs:
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - name: Select default Xcode when configured
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
@@ -106,8 +110,12 @@ jobs:
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - name: Ensure SwiftLint
         run: command -v swiftlint || HOMEBREW_NO_AUTO_UPDATE=1 brew install swiftlint
       - name: Run SwiftLint
@@ -133,8 +141,12 @@ jobs:
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - name: Select package Xcode when configured
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
@@ -171,8 +183,12 @@ jobs:
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - name: Select package Xcode when configured
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
@@ -212,8 +228,12 @@ jobs:
           persist-credentials: false
       - name: Install spmcast
         env:
-          SPMCAST_VERSION: ${{ inputs.spmcast_version }}
-        run: pip install --quiet "spmcast==${SPMCAST_VERSION}"
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          [[ "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ && -n "$WORKFLOW_REPO" ]] || exit 1
+          python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - env:
           NEEDS: ${{ toJSON(needs) }}
         run: spmcast ci-ok

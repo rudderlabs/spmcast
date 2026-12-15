@@ -12,8 +12,8 @@ from spmcast.abandon import check_abandon, discard_public_side, rollback_monorep
 from spmcast.anchor import validate_anchor
 from spmcast.ci import unpublished_external_dependencies
 from spmcast.config import ConfigError, load_config
-from spmcast.git_utils import commit_all, git, isolated_env, load_json, run, write_json
-from spmcast.maintenance import create_maintenance_branch, validate_target_branch
+from spmcast.git_utils import commit_all, file_hashes, git, isolated_env, load_json, run, write_json
+from spmcast.maintenance import create_maintenance_branch, source_line, validate_target_branch
 from spmcast.notes import previous_semver_tag, render_release_body
 from spmcast.policy import inventory_problems, sync_dependency_policy, sync_shared_markers
 from spmcast.publish import (
@@ -22,6 +22,7 @@ from spmcast.publish import (
     publish_package,
     takeover_check,
     validate_pr_identity,
+    verify_merged,
     verify_tree,
 )
 from spmcast.queue import discover_queue, summarize_batch_status
@@ -52,6 +53,57 @@ class PublicationAndLifecycleTests(unittest.TestCase):
         forge = LocalModeledForge(tmp / "forge.json", remotes, "acme", "acme-release-bot[bot]")
         mirror_map = {cfg.package_url(k): remotes / f"{p.repo_name()}.git" for k, p in cfg.packages.items()}
         return work, remotes, cfg, forge, mirror_map
+
+    def test_release_ancestry_rejects_tag_collisions_and_unpushed_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work, _, cfg, _, _ = self._setup_workspace(Path(tmp))
+            main = git(work, "rev-parse", "HEAD")
+            self.assertEqual(source_line(cfg, "core", main, "1.0.0"), "main")
+            git(work, "commit", "--allow-empty", "-m", "unpublished change")
+            other = git(work, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "neither"):
+                source_line(cfg, "core", other, "1.0.0")
+            for tag in ("origin/main", "main"):
+                git(work, "tag", tag, other)
+                with self.assertRaisesRegex(ValueError, "Tag conflicts"):
+                    source_line(cfg, "core", other, "1.0.0")
+                with self.assertRaisesRegex(ValueError, "Tag conflicts"):
+                    validate_anchor(cfg, "core", "1.0.0", main)
+
+    @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
+    def test_rejects_self_consistent_publication_against_original_commit(self) -> None:
+        from spmcast.export import export_package
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work, remotes, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
+            sha = git(work, "rev-parse", "HEAD")
+            git(work, "tag", "core-kit-1.0.0")
+            forge.add_source_release(cfg.repository.full_name, "core-kit-1.0.0")
+            dest = Path(tmp) / "export"
+            provenance = export_package(cfg, "core", "1.0.0", dest)
+            (work / "LICENSE").write_text("uncommitted change")
+            self.assertEqual(verify_merged(dest, cfg, "core", "1.0.0", sha), provenance)
+            (dest / "LICENSE").write_text("uncommitted change")
+            provenance["fileHashes"] = file_hashes(dest)
+            write_json(dest / ".publication.json", provenance)
+            self.assertEqual(verify_tree(dest), provenance)
+            with self.assertRaisesRegex(ValueError, "fresh source export"):
+                verify_merged(dest, cfg, "core", "1.0.0", sha)
+            self.assertEqual(git(work, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+            run(["git", "init", "--quiet", "-b", "main", dest])
+            git(dest, "config", "user.name", "Dev")
+            git(dest, "config", "user.email", "dev@example.com")
+            commit_all(dest, "publish edited tree")
+            git(dest, "tag", "1.0.0")
+            bare = remotes / "acme-core-kit.git"
+            # Local fixture with an existing tag and matching destination metadata.
+            git(bare, "fetch", str(dest), "+refs/heads/main:refs/heads/main", "refs/tags/1.0.0:refs/tags/1.0.0")
+            with self.assertRaisesRegex(ValueError, "Existing tag conflicts"):
+                publish_package(cfg, "core", "1.0.0", mirror_root=remotes)
+            pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors)
+            self.assertEqual(pending, [])
+            self.assertIn("fresh source export", skipped[0]["error"])
 
     def test_takeover_blocks_workflows_then_succeeds_with_byte_identical_sources(self) -> None:
         if shutil.which("swift") is None:
@@ -644,6 +696,7 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             (work / "Packages/CoreKit/Sources/CoreKit/EventRecord.swift").write_text("// code edit\n", encoding="utf-8")
             commit_all(work, "feat: code + tag together", check_whitespace=False)
             git(work, "tag", "core-kit-1.0.2")
+            git(work, "push", "--quiet", "origin", "main")
             manual_cfg = load_config(work)
             direct_mirrors = {manual_cfg.trusted_write_url("core"): core_bare}
             with self.assertRaisesRegex(ValueError, "non-release files"):
