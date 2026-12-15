@@ -248,8 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gg = sub.add_parser("generate-github", help="Generate Stage-3 reusable callers or Stage-2 ejected workflows")
     p_gg.add_argument("--mode", choices=("reusable", "ejected"), default="reusable")
     p_gg.add_argument("--workflow-repo", default=None, help="Owner/repo hosting reusable workflows (reusable mode)")
-    p_gg.add_argument("--workflow-ref", default=None, help="Tag or SHA of reusable workflows")
-    p_gg.add_argument("--cli-spec", default=None, help="pip package spec for ejected workflows")
+    p_gg.add_argument("--workflow-ref", default=None, help="Full commit SHA of reusable workflows")
+    p_gg.add_argument("--cli-spec", default=None, help="GitHub git+https URL with a full commit SHA for ejected workflows")
     p_gg.add_argument("--no-issue-forms", action="store_true")
 
     # CI helpers
@@ -642,7 +642,14 @@ def _dispatch(args: argparse.Namespace) -> int:
             cli_spec=args.cli_spec,
             include_issue_forms=not args.no_issue_forms,
         )
-        _emit({"mode": args.mode, "written": written})
+        _emit({
+            "mode": args.mode,
+            "written": written,
+            "requiredSetup": [
+                f"Configure required reviewers on the {config.publication.environment} environment.",
+                "Restrict creation and updates of release/** branches to release maintainers with a ruleset.",
+            ],
+        })
         return 0
 
     if cmd == "xcode":

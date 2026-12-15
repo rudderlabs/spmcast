@@ -39,8 +39,7 @@
     "sharedDirectories": ["Shared"],
     "checkedConsumerPlatforms": ["iOS", "macOS"],
     "coverageDir": ".build/coverage",
-    "workflowRepo": "acme/spmcast",
-    "workflowRef": "v0.1.0"
+    "workflowRepo": "rudderlabs/spmcast"
   },
   "packages": {}
 }
@@ -83,7 +82,7 @@
 | `testMode` | `"auto"` | `"auto"` runs `swift test` on Linux or macOS-compatible packages and isolated `xcodebuild` iOS Simulator schemes for iOS-only packages. Can be forced to `"swift-test"` or `"xcodebuild-ios"`. |
 | `sharedDirectories` | `["Shared"]` | Folders scanned by `spmcast check` for disallowed `public`/`open` access modifiers and counted as policy inputs in `ci-plan`. |
 | `checkedConsumerPlatforms` | `["iOS", "macOS"]` | Platforms built during `spmcast verify-consumer`. Empty or Linux falls back to `swift build`. |
-| `workflowRepo` / `workflowRef` | `""` / `"main"` | Default repository and tag/SHA used by `spmcast generate-github --mode reusable`. |
+| `workflowRepo` / `workflowRef` | `""` / bundled commit SHA | Repository and reviewed 40-character commit SHA used by `spmcast generate-github --mode reusable`. |
 
 ### `packages.<key>`
 

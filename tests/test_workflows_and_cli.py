@@ -13,7 +13,7 @@ from unittest.mock import patch
 import yaml
 
 from spmcast.cli import main as cli_main
-from spmcast.config import ConfigError, load_config
+from spmcast.config import DEFAULT_WORKFLOW_SHA, ConfigError, load_config
 from spmcast.git_utils import commit_all, git, run
 from spmcast.github_gen import MANAGED_WORKFLOWS, stale_github_files, sync_github_files, write_workflow_files
 from spmcast.policy import PINNED_RE, unpinned_actions
@@ -272,6 +272,53 @@ class WorkflowsAndCLITests(unittest.TestCase):
         texts = json.loads((ASSETS_DIR / "texts.json").read_text(encoding="utf-8"))
         self.assertNotIn("spmcast complete", json.dumps(texts))
 
+    def test_hosted_workflows_install_from_the_defining_commit(self) -> None:
+        for path in WORKFLOWS_DIR.glob("reusable-*.yml"):
+            data = yaml.safe_load(path.read_text())
+            self.assertNotIn("spmcast_version", data[True]["workflow_call"]["inputs"])
+            installs = [s for _, s in _iter_steps(data) if "pip install" in s.get("run", "")]
+            self.assertTrue(installs, path.name)
+            for step in installs:
+                self.assertEqual(step["env"]["WORKFLOW_SHA"], "${{ job.workflow_sha }}")
+                self.assertEqual(step["env"]["WORKFLOW_REPO"], "${{ job.workflow_repository }}")
+                self.assertIn('git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}', step["run"])
+                result = subprocess.run(
+                    ["bash", "-ec", step["run"]],
+                    env={"WORKFLOW_SHA": "main", "WORKFLOW_REPO": "acme/spmcast"},
+                )
+                self.assertEqual(result.returncode, 1)
+            for job in data["jobs"].values():
+                self.assertNotIn("RELEASE_PRIVATE_KEY", job.get("secrets", {}))
+                if "secrets.RELEASE_PRIVATE_KEY" in str(job):
+                    self.assertEqual(job["environment"], "${{ inputs.environment }}")
+
+    def test_generation_requires_immutable_sources_and_explains_release_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "mono"
+            shutil.copytree(TEMPLATE_DIR, work, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
+            cfg = load_config(work)
+            self.assertRegex(DEFAULT_WORKFLOW_SHA, r"^[0-9a-f]{40}$")
+            for ref in ("main", "v0.1.0", "a" * 39, "a" * 40 + "\n"):
+                with self.assertRaisesRegex(ValueError, "commit SHA"):
+                    write_workflow_files(cfg, workflow_ref=ref)
+            for spec in ("spmcast==0.1.0", "git+https://github.com/acme/spmcast.git@main"):
+                with self.assertRaisesRegex(ValueError, "commit SHA"):
+                    write_workflow_files(cfg, mode="ejected", cli_spec=spec)
+            for mode in ("reusable", "ejected"):
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(cli_main(["--root", str(work), "generate-github", "--mode", mode]), 0)
+                    guidance = " ".join(json.loads(output.getvalue())["requiredSetup"])
+                self.assertIn("required reviewers on the spm-release", guidance)
+                self.assertIn("release/**", guidance)
+                for name in MANAGED_WORKFLOWS:
+                    content = (work / ".github/workflows" / name).read_text()
+                    self.assertIn("@" + DEFAULT_WORKFLOW_SHA, content)
+                    self.assertNotIn("spmcast==", content)
+                    self.assertNotIn("RELEASE_PRIVATE_KEY:", content)
+                    self.assertIn("release/** ruleset", content)
+                    if mode == "reusable":
+                        self.assertEqual(content, (TEMPLATE_DIR / ".github/workflows" / name).read_text())
+
     def test_generate_reusable_and_ejected_workflows_parse_as_valid_yaml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
@@ -284,7 +331,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
                     cfg,
                     mode=mode,
                     workflow_repo="acme/spmcast",
-                    workflow_ref="v0.1.0",
+                    workflow_ref="a" * 40,
                 )
                 self.assertTrue(written)
                 wf_files = sorted((work / ".github/workflows").glob("*.yml"))
@@ -476,7 +523,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             (work / "spmcast.json").unlink()
 
             cfg = load_config(work, custom)
-            write_workflow_files(cfg, mode="reusable", workflow_repo="acme/spmcast", workflow_ref="v0.1.0")
+            write_workflow_files(cfg, mode="reusable", workflow_repo="acme/spmcast", workflow_ref="a" * 40)
             for wf_name in MANAGED_WORKFLOWS:
                 parsed = yaml.safe_load((work / ".github/workflows" / wf_name).read_text(encoding="utf-8"))
                 self._assert_workflow_hardening(f"custom-reusable/{wf_name}", parsed)

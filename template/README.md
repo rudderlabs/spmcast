@@ -38,5 +38,6 @@ The starter uses the [MIT license](LICENSE). Keep its copyright and permission n
 2. Update `spmcast.json`, `release/allowlist.json`, `release-please-config.json`, and `Package.swift` with your organization, repositories, and packages.
 3. Run `spmcast sync` to regenerate dependency markers, shared-source markers, and workflow dropdowns.
 4. Choose your CI workflow model:
-   - **Stage 3 (thin reusable callers):** `spmcast generate-github --mode reusable --workflow-repo <org>/spmcast --workflow-ref v0.1.0`
+   - **Stage 3 (thin reusable callers):** `spmcast generate-github --mode reusable --workflow-repo rudderlabs/spmcast`
    - **Stage 2 (self-contained ejected workflows):** `spmcast generate-github --mode ejected`
+5. Configure required reviewers on `spm-release`. Use a `release/**` ruleset to restrict branch creation and updates before enabling maintenance releases. Keep the release key in the protected environment only.

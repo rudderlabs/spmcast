@@ -61,7 +61,9 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Build sdist and wheel
-        run: uv build --build-constraints .github/build-constraints.txt
+        run: |
+          git rev-parse HEAD > src/spmcast/assets/workflow-sha.txt
+          uv build --build-constraints .github/build-constraints.txt
 
       - name: Smoke-test built wheel and sdist
         env:
@@ -83,6 +85,8 @@ jobs:
           installed_ver="$("$smoke/venv/bin/spmcast" --version)"
           [[ "$installed_ver" == "spmcast ${EXPECTED_VERSION}" ]] || { echo "Unexpected version output: ${installed_ver}" >&2; exit 1; }
           "$smoke/venv/bin/spmcast" --root template info > /dev/null
+          pin="$("$smoke/venv/bin/python" -I -c 'from spmcast.config import DEFAULT_WORKFLOW_SHA; print(DEFAULT_WORKFLOW_SHA)')"
+          [[ "$pin" == "$(git rev-parse HEAD)" ]] || { echo "Wheel workflow pin differs from release commit" >&2; exit 1; }
           echo "Wheel smoke test passed: ${installed_ver}"
 
       - name: Upload distributions for publishing
