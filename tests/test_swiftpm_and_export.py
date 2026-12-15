@@ -11,6 +11,7 @@ from spmcast.export import export_package, resolve_closure
 from spmcast.git_utils import commit_all, file_hashes, git, load_json, run
 from spmcast.policy import sync_dependency_policy, sync_shared_markers
 from spmcast.swiftpm import (
+    code_only,
     dump_package,
     format_platforms,
     parse_requirement,
@@ -38,6 +39,12 @@ class SwiftPMHelperTests(unittest.TestCase):
         '''
         lines = wide_access_lines(source)
         self.assertEqual(len(lines), 2)
+
+    def test_string_scanner_handles_escapes_and_unterminated_literals(self) -> None:
+        for literal in (r'"a\"b"', r'#"a\#"b"#', '##"""a\nb"""##', '"unfinished\\'):
+            with self.subTest(literal=literal):
+                self.assertEqual(code_only(literal), "".join("\n" if c == "\n" else " " for c in literal))
+        self.assertEqual(wide_access_lines('let s = "ok"\npublic struct Visible {}'), [2])
 
     def test_strip_imports_removes_only_vendored_modules(self) -> None:
         source = (
