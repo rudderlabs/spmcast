@@ -325,7 +325,7 @@ def rollback_monorepo_side(
                 parents = git(config.root, "rev-list", "--parents", "-n", "1", sha).split()[1:]
                 git(work, "revert", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), sha)
                 git(work, "commit", "--quiet", "-m", message)
-                git(work, "push", "--quiet", "origin", f"+HEAD:refs/heads/{head}")
+                git(work, "push", "--quiet", "origin", f"HEAD:refs/heads/{head}")
             finally:
                 git(config.root, "worktree", "remove", "--force", work)
 

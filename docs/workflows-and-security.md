@@ -116,5 +116,5 @@ When branch protection allows the release bot to push directly to the default br
 
 - **Trusted tooling checkout:** Publication workflows check out `main` (trusted config/allowlist) separately from `source_sha` (released code).
 - **Allowlist gate:** Publication refuses any destination repository not listed in the trusted checkout's allowlist.
-- **No tag rewrites or force pushes:** Tags are created once and verified via `git ls-remote`. Bad releases roll forward; untagged releases use `spmcast abandon`.
+- **No tag rewrites or force pushes:** Tags are created once and verified via `git ls-remote`. For a published version, release a correction. For an untagged version, use `spmcast abandon`. If its `discard/<key>/<version>` branch has diverged, the push stops. Review the existing branch before retrying.
 - **Drift rejection:** Merged PRs and existing tags must match a fresh export from the source commit. Changing both files and their recorded hashes fails verification. Queue checks need Swift and the source history for each published tag.
