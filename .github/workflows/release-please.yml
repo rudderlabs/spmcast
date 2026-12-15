@@ -32,7 +32,8 @@ jobs:
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
-          client-id: ${{ vars.SPMCAST_RELEASE_APP_CLIENT_ID }}
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          # Only use the credential provisioned for the protected release environment.
           private-key: ${{ secrets.SPMCAST_RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write

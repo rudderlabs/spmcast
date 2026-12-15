@@ -42,6 +42,8 @@ class CliReleaseTests(unittest.TestCase):
         self.assertNotIn("permissions", job)
         steps = {step["uses"].split("@")[0]: step for step in job["steps"]}
         app = steps["actions/create-github-app-token"]
+        self.assertEqual(app["with"]["client-id"], "${{ vars.RELEASE_APP_CLIENT_ID }}")
+        self.assertEqual(app["with"]["private-key"], "${{ secrets.SPMCAST_RELEASE_APP_PRIVATE_KEY }}")
         inputs = steps["googleapis/release-please-action"]["with"]
         self.assertEqual(inputs["token"], "${{ steps." + app["id"] + ".outputs.token }}")
         self.assertEqual(inputs["target-branch"], "main")

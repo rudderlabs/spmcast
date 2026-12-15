@@ -10,13 +10,17 @@ own release manifests.
 Keep the repository variable `SPMCAST_RELEASES_ENABLED` unset until the project
 is ready to publish. The gate applies to pushes and manual runs.
 
-1. Install a dedicated GitHub App on this repository only. Grant read and write
-   access to **Contents** and **Pull requests**.
+1. Reuse the organization's release GitHub App. Confirm its installation
+   includes this repository and `RELEASE_APP_CLIENT_ID` identifies that App.
+   The workflow requests a token for this repository with write access to
+   **Contents** and **Pull requests**.
 2. Allow the App to create `v*` tags. Keep update and deletion restrictions in
    a separate ruleset so the App cannot move or delete an existing tag.
-3. Create a GitHub environment named `release`. Restrict it to the `main`
-   branch. Set the environment variable `SPMCAST_RELEASE_APP_CLIENT_ID` and
-   the environment secret `SPMCAST_RELEASE_APP_PRIVATE_KEY`.
+3. Create a GitHub environment named `release` restricted to the `main`
+   branch. Obtain approval for the App's key to be used in that environment
+   before provisioning `SPMCAST_RELEASE_APP_PRIVATE_KEY` there. Keep the key
+   out of repository and organization secrets accessible to this repository.
+   The token's repository scope does not limit the App key itself.
 4. Check the separate `pypi` environment's tag restrictions and required
    reviewers. Confirm the PyPI trusted publisher points to
    `rudderlabs/spmcast`, workflow `publish-pypi.yml`, environment `pypi`.
