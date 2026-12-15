@@ -27,5 +27,5 @@ SPMCAST_RUN_SWIFT_TESTS=1 PYTHONPATH=src python3 -m unittest discover -s tests -
 - Keep `src/spmcast/` free of third-party runtime dependencies.
 - Pin every external GitHub Action reference in `.github/workflows/` and `src/spmcast/github_gen.py` to a full 40-character commit SHA.
 - Add regression tests for bug fixes and security-boundary changes.
-- Use Conventional Commit subjects (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
+- Use a Conventional Commit PR title, such as `fix: preserve package versions`. Keep that title as the squash commit subject so Release Please can read it.
 - Verify that `spmcast --root template check` and the test suite pass before opening a pull request.

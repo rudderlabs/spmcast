@@ -5,11 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: spmcast-cli-release
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -20,6 +19,8 @@ jobs:
       vars.SPMCAST_RELEASES_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: read
     timeout-minutes: 15
     steps:
       - name: Harden the runner (Audit all outbound calls)
@@ -33,8 +34,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          # Only use the credential provisioned for the protected release environment.
-          private-key: ${{ secrets.SPMCAST_RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
 

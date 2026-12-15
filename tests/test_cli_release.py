@@ -29,21 +29,39 @@ class CliReleaseTests(unittest.TestCase):
         self.assertEqual(project["version"], expected)
         self.assertEqual(__version__, expected)
 
+    def test_title_check_runs_on_title_edits_and_new_commits(self):
+        workflow = yaml.load((WORKFLOWS / "check_pr_title.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["permissions"], {})
+        trigger = workflow["on"]["pull_request"]
+        self.assertEqual(trigger["branches"], ["main"])
+        self.assertEqual(set(trigger["types"]), {"opened", "edited", "reopened", "synchronize"})
+        steps = workflow["jobs"]["check_pr_title"]["steps"]
+        self.assertIn("rudderlabs/github-action-check-pr-title", [s["uses"].split("@")[0] for s in steps])
+
     def test_release_hands_off_to_protected_pypi_workflow(self):
         release = yaml.load((WORKFLOWS / "release-please.yml").read_text(), Loader=yaml.BaseLoader)
         publish = yaml.load((WORKFLOWS / "publish-pypi.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(release["on"]["push"]["branches"], ["main"])
-        self.assertEqual(release["permissions"], {"contents": "read"})
+        self.assertEqual(release["permissions"], {})
+        self.assertEqual(release["concurrency"]["group"], "${{ github.workflow }}-${{ github.ref }}")
+        self.assertEqual(release["concurrency"]["cancel-in-progress"], "false")
         job = release["jobs"]["release"]
-        self.assertIn("github.repository == 'rudderlabs/spmcast'", job["if"])
-        self.assertIn("github.ref == 'refs/heads/main'", job["if"])
-        self.assertIn("vars.SPMCAST_RELEASES_ENABLED == 'true'", job["if"])
+        self.assertEqual(
+            " ".join(job["if"].split()),
+            "github.repository == 'rudderlabs/spmcast' && github.ref == 'refs/heads/main' && "
+            "vars.SPMCAST_RELEASES_ENABLED == 'true'",
+        )
         self.assertEqual(job["environment"], "release")
-        self.assertNotIn("permissions", job)
+        self.assertEqual(job["permissions"], {"contents": "read"})
         steps = {step["uses"].split("@")[0]: step for step in job["steps"]}
         app = steps["actions/create-github-app-token"]
-        self.assertEqual(app["with"]["client-id"], "${{ vars.RELEASE_APP_CLIENT_ID }}")
-        self.assertEqual(app["with"]["private-key"], "${{ secrets.SPMCAST_RELEASE_APP_PRIVATE_KEY }}")
+        # Omitting owner and repositories scopes the token to the current repository.
+        self.assertEqual(app["with"], {
+            "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.RELEASE_PRIVATE_KEY }}",
+            "permission-contents": "write",
+            "permission-pull-requests": "write",
+        })
         inputs = steps["googleapis/release-please-action"]["with"]
         self.assertEqual(inputs["token"], "${{ steps." + app["id"] + ".outputs.token }}")
         self.assertEqual(inputs["target-branch"], "main")
