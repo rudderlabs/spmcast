@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to `spmcast`.
 
+See [Releasing the Python CLI](RELEASING.md) for the release process.
+
 ## Development Setup
 
 `spmcast` uses only the Python 3.10+ standard library at runtime (`pyyaml` is an optional dev dependency used by the workflow test suite).
