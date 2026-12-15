@@ -1,13 +1,14 @@
 """Deterministic standalone SwiftPM package export with SHA-256 provenance."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 from typing import Any
 
 from . import __version__
 from .config import PackageConfig, PolicySpec, WorkspaceConfig
-from .git_utils import SEMVER_RE, assert_confined_path, file_hashes, git, load_json, write_json
+from .git_utils import SEMVER_RE, anonymous_env, assert_confined_path, file_hashes, git, load_json, write_json
 from .policy import check_dependency_markers
 from .swiftpm import (
     RESOURCE_RULES,
@@ -199,7 +200,11 @@ def export_package(
     _verify_version_checks(config, pkg, version, preview=preview)
     tools, platform_args = format_platforms(pkg.platforms, pkg.tools_version)
 
-    dump_data = dump_package(config.root)
+    # A manifest can read the process environment. Keep job-specific inputs
+    # out of both SwiftPM commands so a fresh export uses the same settings.
+    keys = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS")
+    manifest_env = anonymous_env({k: os.environ[k] for k in keys if k in os.environ})
+    dump_data = dump_package(config.root, env=manifest_env)
     if dump_data.get("swiftLanguageVersions"):
         raise ValueError(
             f"Root Package.swift declares swiftLanguageVersions ({dump_data['swiftLanguageVersions']}), "
@@ -213,7 +218,7 @@ def export_package(
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"Export destination must be empty: {destination}")
 
-    graph_targets = describe_package(config.root)
+    graph_targets = describe_package(config.root, env=manifest_env)
     declared_targets = {t["name"]: t for t in dump_data.get("targets", [])}
     for owned in pkg.targets:
         if owned in declared_targets:

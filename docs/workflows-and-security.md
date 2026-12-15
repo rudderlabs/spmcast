@@ -25,8 +25,11 @@ Create (or reuse) a GitHub App installed on the monorepo and every publication r
   - `RELEASES_ENABLED`: `"true"` (acts as a kill switch; leave unset on forks and staging clones)
   - `RELEASE_APP_CLIENT_ID`: GitHub App Client ID (used with `actions/create-github-app-token@v3`, which accepts `client-id` and deprecates `app-id`)
 - **Protected Environment (`spm-release`):**
-  - Restrict deployment branches to `main` (and `release/*-*.*.x` if using maintenance lines).
-  - Store `RELEASE_PRIVATE_KEY` as an Environment secret.
+  - Configure required reviewers on `spm-release` and prevent self-review. Review the workflow changes on the exact commit before approving a deployment.
+  - Restrict deployments to the protected default branch. Before allowing maintenance branches, add a `release/**` ruleset that restricts branch creation and updates to release maintainers and the designated release App. Require review of workflow changes and block force pushes.
+  - Only then allow `release/*-*.*.x` for maintenance deployments. If you cannot enforce these controls, leave maintenance deployments disabled.
+  - Store `RELEASE_PRIVATE_KEY` only as an environment secret. The job that uses the key selects the environment. Do not copy the key into repository or organization secrets or forward it from callers.
+  - Enable `RELEASES_ENABLED` only after verifying these protections.
 - **Self-hosted runner boundaries:**
   - `spmcast ci-plan --trusted-root` validates package and policy runners against the default branch's `ci.allowedRunners`. Because pull requests can modify their own caller workflow file, restrict self-hosted runner groups at the GitHub repository/organization level as well.
 - **Caller permissions:**
@@ -35,23 +38,32 @@ Create (or reuse) a GitHub App installed on the monorepo and every publication r
   - When `publication.visibility` is `"private"`, release workflows mint a **read-only** token (`SPMCAST_READ_TOKEN`, `permission-contents: read`) scoped strictly to allowlisted upstream internal dependencies for `swift build`, `xcodebuild`, `verify-consumer`, `queue`, and `abandon`, and a separate **single-destination write** token (`GH_TOKEN`) used only for branch/PR/tag/release writes. Build subprocesses never receive the write `GH_TOKEN`, and the Git credential helper scopes `SPMCAST_READ_TOKEN` to approved HTTPS hosts and repository paths only.
   - For private CI `export-check` builds on trusted branch `push` runs (which run outside the protected `spm-release` release environment), configure a separate read-only GitHub App (`Contents: Read` only): store its Client ID in repository variable `PRIVATE_CI_READ_APP_CLIENT_ID` and its private key in repository secret `PRIVATE_READ_PRIVATE_KEY`. Each matrix export job mints a per-package read-only token scoped only to that package's trusted upstream dependency closure. On pull requests or when `PRIVATE_CI_READ_APP_CLIENT_ID` is unset, private CI emits a notice and runs `export-check --no-build` (manifest and export validation without private build credentials).
 
+## Before enabling hosted workflows
+
+Both modes install the CLI with an anonymous HTTPS Git clone. The caller checkout does not authenticate that clone. For the default setup, wait until `rudderlabs/spmcast` is public and the pinned commit is on `main`. Until then, use a local checkout and `spmcast rehearse`. Do not pass a release key to the install step.
+
+For an internal mirror, use runners that already have read access to that mirror. Set `--workflow-repo` and `--workflow-ref` for reusable workflows, or `--cli-spec` for ejected workflows. Check access from every runner, including pull request jobs.
+
 ## Choosing Reusable (Stage 3) vs. Ejected (Stage 2) Workflows
 
 ### Stage 3: Thin Reusable Callers
 
 ```bash
 spmcast generate-github --mode reusable \
-  --workflow-repo <org>/spmcast \
-  --workflow-ref <40-char-sha-or-tag>
+  --workflow-repo rudderlabs/spmcast
 ```
 
-Generates ~30-line caller workflows in `.github/workflows/`. Pin `--workflow-ref` to a 40-character commit SHA if your organization enforces pinned Actions (`publication.requirePinnedActions: true`).
+The generated callers pin every workflow to a full commit SHA. Published wheels use the release commit. Source installs use the baseline in `src/spmcast/assets/workflow-sha.txt`. To upgrade, review the target commit and supply its 40-character SHA with `--workflow-ref`. Branches and tags are rejected. Regenerate existing callers to remove the old `spmcast_version` input and release key forwarding.
+
+On GitHub.com the reusable jobs install the CLI from the repository and commit that define the job (`job.workflow_repository` and `job.workflow_sha`). The source must be readable by the runner. If those job fields are unavailable, use ejected workflows.
 
 ### Stage 2: Ejected Self-Contained Workflows
 
 ```bash
-spmcast generate-github --mode ejected --cli-spec "spmcast==0.1.0"
+spmcast generate-github --mode ejected
 ```
+
+To override the CLI source, pass `--cli-spec "git+https://github.com/OWNER/spmcast.git@$REVIEWED_SHA"` with a full commit SHA.
 
 Generates standalone workflows inside `.github/workflows/` that invoke only the pinned `spmcast` CLI, with zero external workflow dependencies. Set repository variable `SPMCAST_RUN_LINT="true"` to enable the optional `lint` job in ejected `ci.yml` (equivalent to `run_lint: true` in `reusable-ci.yml`).
 
@@ -62,13 +74,11 @@ Because `reusable-publish.yml` exports structured outputs (`status`, `package`, 
 ```yaml
 jobs:
   publish:
-    uses: my-org/spmcast/.github/workflows/reusable-publish.yml@v0.1.0
+    uses: rudderlabs/spmcast/.github/workflows/reusable-publish.yml@3686af6554fc93fedef29371d10a37c386c94ff2
     with:
       package: ${{ inputs.package }}
       version: ${{ inputs.version }}
       source_sha: ${{ inputs.source_sha }}
-    secrets:
-      RELEASE_PRIVATE_KEY: ${{ secrets.RELEASE_PRIVATE_KEY }}
 
   notify-slack:
     needs: publish
@@ -88,7 +98,15 @@ jobs:
 1. Release Please (or a manual dispatch) runs `spmcast publish`.
 2. The bot exports the package, compiles every declared platform, pushes branch `publication/<key>/<version>`, and opens a PR in the destination repository (`status=awaiting_review`).
 3. A human reviews the exported diff and `.publication.json`, then merges the PR.
-4. Maintainer runs **Tag & Release Packages** (`spmcast queue` -> `spmcast publish`). The tool verifies the merged commit against its stored `.publication.json` (never re-exporting), creates the immutable plain SemVer tag (`1.0.0`), creates the GitHub Release, and runs `spmcast verify-consumer`.
+4. Maintainer runs **Tag & Release Packages** (`spmcast queue` -> `spmcast publish`). The tool exports the approved source commit in a clean Git worktree, compares the merged files and recorded hashes against that export, creates the immutable plain SemVer tag (`1.0.0`), creates the GitHub Release, and runs `spmcast verify-consumer`.
+
+### Completion checks
+
+Publishing and completion use the same toolchain policy. The release commit can request a runner from the current allowlist. The trusted default branch supplies the fallback runner, Xcode version and installation path. Each run pins its own trusted policy commit. If the Xcode setting changes, verification of an older release uses the new setting. If the export changes, verification reports the release as incomplete.
+
+The completion workflow saves the release list as a queue plan artifact. The job matrix carries only the runner, a representative package for Xcode selection, and the group index. Each group checks its source tags again before verifying exports. The collector checks the results against the same plan and restores dependency order before publishing pending items.
+
+SwiftPM evaluates the manifest with only the toolchain, path, home, temporary directory, and locale settings. Keep the manifest independent of machine-specific values. If a release depends on a specific Xcode version, pin it in the trusted configuration and check older exports before changing it. A changed source tag marks the item incomplete. If a group result is missing, the workflow stops before publication.
 
 ### `direct-push` (Faster for internal or single-maintainer repositories)
 
@@ -99,4 +117,4 @@ When branch protection allows the release bot to push directly to the default br
 - **Trusted tooling checkout:** Publication workflows check out `main` (trusted config/allowlist) separately from `source_sha` (released code).
 - **Allowlist gate:** Publication refuses any destination repository not listed in the trusted checkout's allowlist.
 - **No tag rewrites or force pushes:** Tags are created once and verified via `git ls-remote`. Bad releases roll forward; untagged releases use `spmcast abandon`.
-- **Drift rejection:** Any manual edit on a publication repository fails `.publication.json` hash verification before tagging.
+- **Drift rejection:** Merged PRs and existing tags must match a fresh export from the source commit. Changing both files and their recorded hashes fails verification. Queue checks need Swift and the source history for each published tag.

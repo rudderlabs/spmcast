@@ -23,6 +23,8 @@ POLICY_MODES = ("external", "vendor", "reject")
 REQUIREMENT_KINDS = ("exact", "upToNextMajor", "upToNextMinor", "range")
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+# Source installs ship a fixed baseline. Release builds pin their own approved commit.
+DEFAULT_WORKFLOW_SHA = (ASSETS_DIR / "workflow-sha.txt").read_text(encoding="ascii").strip()
 
 
 class ConfigError(ValueError):
@@ -120,7 +122,7 @@ class CIConfig:
     coverage_dir: str = ".build/coverage"
     developer_dir_template: str = "/Applications/Xcode_{}.app/Contents/Developer"
     workflow_repo: str = ""
-    workflow_ref: str = "main"
+    workflow_ref: str = DEFAULT_WORKFLOW_SHA
 
 
 @dataclass(frozen=True)
@@ -778,7 +780,7 @@ def load_config(
         coverage_dir=coverage_dir,
         developer_dir_template=developer_dir_template,
         workflow_repo=str(ci_raw.get("workflowRepo") or ""),
-        workflow_ref=str(ci_raw.get("workflowRef") or "main"),
+        workflow_ref=str(ci_raw.get("workflowRef") or DEFAULT_WORKFLOW_SHA),
     )
 
     packages_raw = raw.get("packages")

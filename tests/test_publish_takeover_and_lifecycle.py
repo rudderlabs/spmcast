@@ -7,13 +7,14 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from spmcast.abandon import check_abandon, discard_public_side, rollback_monorepo_side
 from spmcast.anchor import validate_anchor
 from spmcast.ci import unpublished_external_dependencies
 from spmcast.config import ConfigError, load_config
-from spmcast.git_utils import commit_all, git, isolated_env, load_json, run, write_json
-from spmcast.maintenance import create_maintenance_branch, validate_target_branch
+from spmcast.git_utils import commit_all, file_hashes, git, isolated_env, load_json, run, write_json
+from spmcast.maintenance import create_maintenance_branch, source_line, validate_target_branch
 from spmcast.notes import previous_semver_tag, render_release_body
 from spmcast.policy import inventory_problems, sync_dependency_policy, sync_shared_markers
 from spmcast.publish import (
@@ -22,9 +23,10 @@ from spmcast.publish import (
     publish_package,
     takeover_check,
     validate_pr_identity,
+    verify_merged,
     verify_tree,
 )
-from spmcast.queue import discover_queue, summarize_batch_status
+from spmcast.queue import collect_queue, discover_queue, queue_groups, release_state, summarize_batch_status
 from spmcast.rehearse import LocalModeledForge, _init_bare_remote
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "template"
@@ -52,6 +54,152 @@ class PublicationAndLifecycleTests(unittest.TestCase):
         forge = LocalModeledForge(tmp / "forge.json", remotes, "acme", "acme-release-bot[bot]")
         mirror_map = {cfg.package_url(k): remotes / f"{p.repo_name()}.git" for k, p in cfg.packages.items()}
         return work, remotes, cfg, forge, mirror_map
+
+    def test_release_ancestry_rejects_tag_collisions_and_unpushed_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work, _, cfg, _, _ = self._setup_workspace(Path(tmp))
+            main = git(work, "rev-parse", "HEAD")
+            self.assertEqual(source_line(cfg, "core", main, "1.0.0"), "main")
+            git(work, "commit", "--allow-empty", "-m", "unpublished change")
+            other = git(work, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "neither"):
+                source_line(cfg, "core", other, "1.0.0")
+            for tag in ("origin/main", "main"):
+                git(work, "tag", tag, other)
+                with self.assertRaisesRegex(ValueError, "Tag conflicts"):
+                    source_line(cfg, "core", other, "1.0.0")
+                with self.assertRaisesRegex(ValueError, "Tag conflicts"):
+                    validate_anchor(cfg, "core", "1.0.0", main)
+
+    def test_queue_requires_the_exact_destination_tracking_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("spmcast.queue.verify_merged") as verify:
+            work, _, cfg, forge, _ = self._setup_workspace(Path(tmp))
+            git(work, "commit", "--allow-empty", "-m", "unmerged publication")
+            sha = git(work, "rev-parse", "HEAD")
+            git(work, "tag", "1.0.0", sha)
+            git(work, "tag", "origin/main", sha)
+
+            def state():
+                return release_state(cfg, forge, work, "core", "1.0.0", sha, [{"tag_name": "1.0.0"}], "main")
+
+            # A tag named origin/main cannot replace a branch that lacks the publication.
+            with self.assertRaises(RuntimeError):
+                state()
+            git(work, "update-ref", "-d", "refs/remotes/origin/main")
+            git(work, "tag", "refs/remotes/origin/main", sha)
+            with self.assertRaises(RuntimeError):
+                state()
+            verify.assert_not_called()
+
+            git(work, "update-ref", "refs/remotes/origin/main", sha)
+            self.assertIsNone(state())
+            verify.assert_called_once_with(work, cfg, "core", "1.0.0", sha)
+
+    def test_queue_groups_follow_release_runners_and_trusted_xcode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work, _, cfg, forge, mirrors = self._setup_workspace(root)
+            self.assertEqual(queue_groups(cfg, forge)[0]["items"], [])
+            raw = load_json(cfg.config_path)
+            raw["packages"]["core"]["runner"] = "macos-26"
+            raw["packages"]["networking"]["runner"] = "macos-26"
+            write_json(cfg.config_path, raw)
+            commit_all(work, "release on macos-26")
+            for key in cfg.packages:
+                tag = cfg.package(key).component + "-1.0.0"
+                git(work, "tag", tag)
+                forge.add_source_release(cfg.repository.full_name, tag)
+            del raw["packages"]["core"]["runner"]
+            raw["packages"]["networking"]["xcode"] = "26.2"
+            write_json(cfg.config_path, raw)
+            commit_all(work, "change current runner and Xcode")
+            git(work, "push", "--quiet", "origin", "main")
+            cfg = load_config(work)
+            groups = queue_groups(cfg, forge)
+            self.assertEqual(
+                {g["package"]: g["runner"] for g in groups},
+                {"core": "macos-26", "networking": "macos-26", "analytics": "macos-15"},
+            )
+            groups.reverse()
+            for index, group in enumerate(groups):
+                pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors, group=group)
+                self.assertEqual(skipped, [])
+                write_json(root / f"queue-{index}.json", {"pending": pending, "skipped": skipped})
+            pending, skipped = collect_queue(cfg, root, groups)
+            self.assertEqual([i["package"] for i in pending], list(cfg.topological_order()))
+            with self.assertRaises(FileNotFoundError):
+                collect_queue(cfg, root, groups + [groups[0]])
+            with self.assertRaisesRegex(ValueError, "Unexpected or duplicate"):
+                collect_queue(cfg, root, list(reversed(groups)))
+
+            # A historical runner loses eligibility when the trusted allowlist changes.
+            raw["ci"]["allowedRunners"] = ["macos-15"]
+            del raw["packages"]["networking"]["runner"]
+            write_json(cfg.config_path, raw)
+            restricted = queue_groups(load_config(work), forge)
+            self.assertEqual([g["runner"] for g in restricted], ["macos-15"])
+            self.assertEqual({e["package"] for e in restricted[0]["errors"]}, {"core", "networking"})
+
+            git(work, "tag", "-f", "core-kit-1.0.0")
+            core = next(g for g in groups if g["package"] == "core")
+            pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors, group=core)
+            self.assertEqual(pending, [])
+            self.assertIn("changed after queue planning", skipped[0]["error"])
+
+    @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
+    def test_export_is_independent_of_job_environment(self) -> None:
+        from spmcast.export import export_package
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work, _, cfg, _, _ = self._setup_workspace(Path(tmp))
+            manifest = work / "Package.swift"
+            text = manifest.read_text().replace("import PackageDescription", "import PackageDescription\nimport Foundation")
+            text = text.replace('resources: [.process("Resources")]', 'resources: [.process("Resources")], '
+                                'swiftSettings: [.define(ProcessInfo.processInfo.environment["JOB_SETTING"] ?? "STABLE")]')
+            manifest.write_text(text)
+            commit_all(work, "read a job-specific manifest setting")
+            sha = git(work, "rev-parse", "HEAD")
+            dest = Path(tmp) / "export"
+            with patch.dict(os.environ, JOB_SETTING="PUBLISH"):
+                provenance = export_package(cfg, "core", "1.0.0", dest)
+            self.assertIn("STABLE", (dest / "Package.swift").read_text())
+            with patch.dict(os.environ, JOB_SETTING="COMPLETE"):
+                self.assertEqual(verify_merged(dest, cfg, "core", "1.0.0", sha), provenance)
+
+    @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
+    def test_rejects_self_consistent_publication_against_original_commit(self) -> None:
+        from spmcast.export import export_package
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work, remotes, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
+            sha = git(work, "rev-parse", "HEAD")
+            git(work, "tag", "core-kit-1.0.0")
+            forge.add_source_release(cfg.repository.full_name, "core-kit-1.0.0")
+            dest = Path(tmp) / "export"
+            provenance = export_package(cfg, "core", "1.0.0", dest)
+            (work / "LICENSE").write_text("uncommitted change")
+            self.assertEqual(verify_merged(dest, cfg, "core", "1.0.0", sha), provenance)
+            (dest / "LICENSE").write_text("uncommitted change")
+            provenance["fileHashes"] = file_hashes(dest)
+            write_json(dest / ".publication.json", provenance)
+            self.assertEqual(verify_tree(dest), provenance)
+            with self.assertRaisesRegex(ValueError, "fresh source export"):
+                verify_merged(dest, cfg, "core", "1.0.0", sha)
+            self.assertEqual(git(work, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+            run(["git", "init", "--quiet", "-b", "main", dest])
+            git(dest, "config", "user.name", "Dev")
+            git(dest, "config", "user.email", "dev@example.com")
+            commit_all(dest, "publish edited tree")
+            git(dest, "tag", "1.0.0")
+            bare = remotes / "acme-core-kit.git"
+            # Local fixture with an existing tag and matching destination metadata.
+            git(bare, "fetch", str(dest), "+refs/heads/main:refs/heads/main", "refs/tags/1.0.0:refs/tags/1.0.0")
+            with self.assertRaisesRegex(ValueError, "Existing tag conflicts"):
+                publish_package(cfg, "core", "1.0.0", mirror_root=remotes)
+            pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors)
+            self.assertEqual(pending, [])
+            self.assertIn("fresh source export", skipped[0]["error"])
 
     def test_takeover_blocks_workflows_then_succeeds_with_byte_identical_sources(self) -> None:
         if shutil.which("swift") is None:
@@ -644,6 +792,7 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             (work / "Packages/CoreKit/Sources/CoreKit/EventRecord.swift").write_text("// code edit\n", encoding="utf-8")
             commit_all(work, "feat: code + tag together", check_whitespace=False)
             git(work, "tag", "core-kit-1.0.2")
+            git(work, "push", "--quiet", "origin", "main")
             manual_cfg = load_config(work)
             direct_mirrors = {manual_cfg.trusted_write_url("core"): core_bare}
             with self.assertRaisesRegex(ValueError, "non-release files"):

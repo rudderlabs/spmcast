@@ -10,7 +10,7 @@ import shutil
 import tempfile
 from typing import Any
 
-from .config import PackageConfig, WorkspaceConfig
+from .config import PackageConfig, WorkspaceConfig, load_config
 from .export import export_package
 from .forge import GitHubForge
 from .git_utils import (
@@ -20,6 +20,7 @@ from .git_utils import (
     commit_all,
     configure_mirrors,
     ensure_git_identity,
+    exact_ref,
     file_hashes,
     file_lock,
     git,
@@ -66,7 +67,9 @@ def verify_tree(repo: Path) -> dict[str, Any]:
     return provenance
 
 
-def verify_merged(repo: Path, key: str, version: str, source_sha: str) -> dict[str, Any]:
+def verify_merged(
+    repo: Path, source: WorkspaceConfig, key: str, version: str, source_sha: str
+) -> dict[str, Any]:
     provenance = verify_tree(repo)
     if (provenance.get("package"), provenance.get("version"), provenance.get("sourceCommit")) != (
         key,
@@ -74,6 +77,19 @@ def verify_merged(repo: Path, key: str, version: str, source_sha: str) -> dict[s
         source_sha,
     ):
         raise ValueError("Merged publication differs from the approved release intent")
+    # The destination controls both the files and their recorded hashes. Rebuild
+    # from the approved commit, even if the caller's working tree has changed.
+    with tempfile.TemporaryDirectory(prefix="spmcast-verify-") as tmp:
+        checkout = Path(tmp) / "source"
+        git(source.root, "worktree", "add", "--quiet", "--detach", checkout, source_sha)
+        try:
+            config_path = source.config_path.relative_to(source.root)
+            snapshot = load_config(checkout, config_path, confine_to_root=True)
+            expected = export_package(snapshot, key, version, Path(tmp) / "export")
+            if expected["fileHashes"] != provenance["fileHashes"]:
+                raise ValueError("Publication differs from fresh source export")
+        finally:
+            git(source.root, "worktree", "remove", "--force", checkout)
     return provenance
 
 
@@ -365,6 +381,7 @@ def _reviewed_commit(
     key: str,
     version: str,
     source_sha: str,
+    source_config: WorkspaceConfig,
     repo: Path,
     stage: Path,
     prepare,
@@ -390,8 +407,8 @@ def _reviewed_commit(
         git(repo, "fetch", "--no-tags", "origin", sha)
         git(repo, "checkout", "--detach", sha)
         if pr["merged"]:
-            verify_merged(repo, key, version, source_sha)
-            git(repo, "merge-base", "--is-ancestor", sha, f"origin/{base}")
+            verify_merged(repo, source_config, key, version, source_sha)
+            git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
             return sha, pr
         if verify_tree(repo) != prepare(False):
             raise ValueError("Open publication PR differs from approved export")
@@ -405,7 +422,7 @@ def _reviewed_commit(
     else:
         check_bot_identity(config, repo)
         prepare(True)
-        git(repo, "checkout", "-b", branch, f"origin/{base}")
+        git(repo, "checkout", "-b", branch, f"refs/remotes/origin/{base}")
         if (repo / ".publication.json").exists():
             previous = load_json(repo / ".publication.json")
             if semver_tuple(previous["version"]) >= semver_tuple(version):
@@ -417,7 +434,7 @@ def _reviewed_commit(
         commit_all(repo, commit_msg)
         git(repo, "push", "origin", f"HEAD:refs/heads/{branch}")
 
-    removed = git(repo, "diff", "--name-only", "--diff-filter=D", f"origin/{base}", "HEAD").splitlines()
+    removed = git(repo, "diff", "--name-only", "--diff-filter=D", f"refs/remotes/origin/{base}", "HEAD").splitlines()
     changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8") if (repo / "CHANGELOG.md").is_file() else ""
     body_template = {"takeover": "takeoverPullRequestBody", "bootstrap": "bootstrapPullRequestBody"}.get(
         mode, "pullRequestBody"
@@ -548,6 +565,7 @@ def _handle_direct_takeover(
     key: str,
     version: str,
     source_sha: str,
+    source_config: WorkspaceConfig,
     repo: Path,
     stage: Path,
     prepare,
@@ -564,7 +582,7 @@ def _handle_direct_takeover(
         raise ValueError(f"Takeover requires existing baseline tag {version} in the publication repository")
     if state == "generated":
         try:
-            verify_merged(repo, key, version, source_sha)
+            verify_merged(repo, source_config, key, version, source_sha)
         except ValueError as error:
             raise ValueError("The publication repository is already taken over; use mode=normal") from error
         sha = git(repo, "rev-parse", "HEAD")
@@ -772,7 +790,7 @@ def publish_package(
                 }
             if mode == "takeover":
                 return _handle_reviewed_takeover(
-                    trusted_config, client, key, version, source_sha, repo, stage, prepare, state, existing, src_pkg
+                    trusted_config, client, key, version, source_sha, src_cfg, repo, stage, prepare, state, existing, src_pkg
                 )
         elif mode == "takeover":
             return _handle_direct_takeover(
@@ -780,6 +798,7 @@ def publish_package(
                 key,
                 version,
                 source_sha,
+                src_cfg,
                 repo,
                 stage,
                 prepare,
@@ -794,12 +813,12 @@ def publish_package(
         if existing:
             git(repo, "checkout", "--detach", f"refs/tags/{version}")
             try:
-                expected = verify_merged(repo, key, version, source_sha)
+                expected = verify_merged(repo, src_cfg, key, version, source_sha)
             except ValueError as error:
                 raise ValueError("Existing tag conflicts with source, version, or file hashes") from error
             sha = git(repo, "rev-parse", "HEAD")
             if effective_strategy == "reviewed-pr":
-                git(repo, "merge-base", "--is-ancestor", sha, f"origin/{base}")
+                git(repo, "merge-base", "--is-ancestor", sha, exact_ref(repo, f"refs/remotes/origin/{base}"))
         elif effective_strategy == "reviewed-pr":
             missing_dep = _check_external_dependencies_ready(
                 trusted_config, src_pkg, mirror_map=effective_mirrors, dependency_config=src_cfg
@@ -818,7 +837,7 @@ def publish_package(
             kind = "bootstrap" if state == "readme-only" else "normal"
             try:
                 sha, pr = _reviewed_commit(
-                    trusted_config, client, key, version, source_sha, repo, stage, prepare, kind, src_pkg, base
+                    trusted_config, client, key, version, source_sha, src_cfg, repo, stage, prepare, kind, src_pkg, base
                 )
             except AbandonedError:
                 return {"status": "abandoned", "package": key, "version": version, "sourceCommit": source_sha}
@@ -930,6 +949,7 @@ def _handle_reviewed_takeover(
     key: str,
     version: str,
     source_sha: str,
+    source_config: WorkspaceConfig,
     repo: Path,
     stage: Path,
     prepare,
@@ -954,7 +974,7 @@ def _handle_reviewed_takeover(
     if not existing:
         raise ValueError(f"Takeover requires existing baseline tag {version} in the publication repository")
     sha, pr = _reviewed_commit(
-        config, forge, key, version, source_sha, repo, stage, prepare, "takeover", pkg, config.repository.default_branch
+        config, forge, key, version, source_sha, source_config, repo, stage, prepare, "takeover", pkg, config.repository.default_branch
     )
     if sha is None:
         return {

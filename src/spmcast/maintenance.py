@@ -8,7 +8,7 @@ import tempfile
 from typing import Any
 
 from .config import WorkspaceConfig
-from .git_utils import SEMVER_RE, commit_all, git, line_tuple, semver_tuple
+from .git_utils import SEMVER_RE, commit_all, exact_ref, git, line_tuple, semver_tuple
 
 MAINTENANCE_BRANCH_RE = re.compile(r"release/([a-z][a-z0-9-]*)-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x\Z")
 
@@ -26,9 +26,21 @@ def public_base(config: WorkspaceConfig, source_branch: str, version: str) -> st
     return f"release/{major}.{minor}.x"
 
 
+def branch_ref(root: Path, branch: str) -> str:
+    """Prefer the remote branch, falling back to a local branch for offline work."""
+    remote = f"refs/remotes/origin/{branch}"
+    local = f"refs/heads/{branch}"
+    tags = {f"refs/tags/{branch}", f"refs/tags/origin/{branch}"}
+    refs = set(git(root, "for-each-ref", "--format=%(refname)", remote, local, *tags).splitlines())
+    if refs & tags:
+        raise ValueError(f"Tag conflicts with branch {branch}")
+    return remote if remote in refs else local
+
+
 def _is_ancestor(root: Path, sha: str, ref: str) -> bool:
     try:
-        git(root, "merge-base", "--is-ancestor", sha, ref)
+        tip = exact_ref(root, ref)
+        git(root, "merge-base", "--is-ancestor", sha, tip)
         return True
     except RuntimeError:
         return False
@@ -44,11 +56,8 @@ def source_line(
 ) -> str:
     repo = git_root or config.root
     default_branch = config.repository.default_branch
-    if _is_ancestor(repo, sha, f"origin/{default_branch}") or _is_ancestor(repo, sha, default_branch):
-        return default_branch
-    branch = branch_name(key, version)
-    for ref in (f"refs/remotes/origin/{branch}", f"refs/heads/{branch}"):
-        if git(repo, "for-each-ref", "--format=%(refname)", ref) and _is_ancestor(repo, sha, ref):
+    for branch in (default_branch, branch_name(key, version)):
+        if _is_ancestor(repo, sha, branch_ref(repo, branch)):
             return branch
     raise ValueError(f"Source commit {sha} is on neither {default_branch} nor {branch}")
 
@@ -108,8 +117,8 @@ def create_maintenance_branch(
         raise ValueError(f"{version} is not the latest {major}.{minor} patch; use {latest}")
 
     default_branch = config.repository.default_branch
-    manifest_ref = f"origin/{default_branch}" if git(config.root, "for-each-ref", f"refs/remotes/origin/{default_branch}") else default_branch
     if config.publication.release_provider == "release-please":
+        manifest_ref = branch_ref(config.root, default_branch)
         main_ver = json.loads(git(config.root, "show", f"{manifest_ref}:.release-please-manifest.json"))[pkg.path]
         if line_tuple(main_ver) <= line_tuple(version):
             raise ValueError(f"{default_branch} is still on {main_ver}; release the fix from {default_branch}")

@@ -13,7 +13,7 @@ from unittest.mock import patch
 import yaml
 
 from spmcast.cli import main as cli_main
-from spmcast.config import ConfigError, load_config
+from spmcast.config import DEFAULT_WORKFLOW_SHA, ConfigError, load_config
 from spmcast.git_utils import commit_all, git, run
 from spmcast.github_gen import MANAGED_WORKFLOWS, stale_github_files, sync_github_files, write_workflow_files
 from spmcast.policy import PINNED_RE, unpinned_actions
@@ -188,6 +188,68 @@ class WorkflowsAndCLITests(unittest.TestCase):
             runs = " ".join(s.get("run", "") for s in job_steps)
             self.assertIn('user.name "spmcast[bot]"', runs, f"{label} abandon {job_name} missing fallback bot identity")
 
+    def _assert_completion_toolchains(self, workflow: dict) -> None:
+        jobs = workflow["jobs"]
+        planner = jobs["toolchains"]["steps"]
+        plan = next(step["run"] for step in planner if step.get("id") == "plan")
+        self.assertIn('queue --plan-runners --plan-file "$RUNNER_TEMP/queue-plan.json"', plan)
+        self.assertEqual(planner[-1]["with"]["name"], "queue-plan-${{ github.run_attempt }}")
+        self.assertEqual(planner[-1]["with"]["path"], "${{ runner.temp }}/queue-plan.json")
+        self.assertNotIn("QUEUE_GROUP", json.dumps(workflow))
+        inspect = jobs["inspect"]
+        self.assertEqual(inspect["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(inspect["strategy"]["matrix"], "${{ fromJSON(needs.toolchains.outputs.groups) }}")
+        for job in (inspect, jobs["pending"]):
+            self.assertEqual(job["steps"][0]["with"]["ref"], "${{ needs.toolchains.outputs.trusted_sha }}")
+        commands = [s.get("run", "") for s in inspect["steps"]]
+        select = next(i for i, cmd in enumerate(commands) if 'xcode --package "$PACKAGE"' in cmd)
+        check = next(i for i, cmd in enumerate(commands) if "queue --group-output" in cmd)
+        self.assertLess(select, check)
+        self.assertEqual(inspect["steps"][select]["env"]["PACKAGE"], "${{ matrix.package }}")
+        self.assertEqual(inspect["env"]["GROUP_INDEX"], "${{ matrix.index }}")
+        self.assertIn('--group-index "$GROUP_INDEX"', commands[check])
+        for job, mode in ((inspect, "--group-output"), (jobs["pending"], "--collect")):
+            steps = job["steps"]
+            download = next(
+                i for i, step in enumerate(steps)
+                if step.get("with", {}).get("name") == "queue-plan-${{ needs.toolchains.outputs.attempt }}"
+            )
+            self.assertTrue(steps[download]["uses"].startswith("actions/download-artifact@"))
+            self.assertEqual(steps[download]["with"]["path"], "${{ runner.temp }}")
+            command = next(step["run"] for step in steps[download + 1:] if "queue " + mode in step.get("run", ""))
+            self.assertIn('--plan-file "$RUNNER_TEMP/queue-plan.json"', command)
+        self.assertEqual(jobs["complete"]["needs"], "pending")
+
+    def test_large_queue_plan_stays_out_of_the_matrix_and_environment(self) -> None:
+        items = [{"package": "core", "version": f"1.0.{i}", "source_sha": "a" * 40} for i in range(2000)]
+        groups = [{"runner": "macos-15", "package": "core", "items": items}]
+        self.assertGreater(len(json.dumps(groups, separators=(",", ":"))), 128 * 1024)
+        with tempfile.TemporaryDirectory() as tmp, patch("sys.stdout", new_callable=io.StringIO):
+            plan = Path(tmp) / "queue-plan.json"
+            output = Path(tmp) / "output"
+            result = Path(tmp) / "queue-0.json"
+            cmd = ["--root", str(TEMPLATE_DIR), "queue", "--plan-file", str(plan)]
+            with (
+                patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}, clear=True),
+                patch("spmcast.cli.queue_groups", return_value=groups),
+                patch("spmcast.cli.git", return_value="b" * 40),
+            ):
+                self.assertEqual(cli_main(cmd + ["--plan-runners"]), 0)
+                self.assertEqual(json.loads(plan.read_text()), groups)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["groups"]), {
+                    "include": [{"index": 0, "package": "core", "runner": "macos-15"}]
+                })
+                check = cmd + ["--group-output", str(result), "--group-index"]
+                with patch("sys.stderr", new_callable=io.StringIO):
+                    self.assertEqual(cli_main(check + ["-1"]), 1)
+                with patch("spmcast.cli.discover_queue", return_value=([items[-1]], [])) as discover:
+                    self.assertEqual(cli_main(check + ["0"]), 0)
+                    self.assertEqual(discover.call_args.kwargs["group"], groups[0])
+                self.assertEqual(cli_main(cmd + ["--collect", tmp]), 0)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(values["matrix"]), {"include": [items[-1]]})
+
     def test_all_reusable_workflows_are_valid_yaml_with_workflow_call(self) -> None:
         reusable_files = sorted(WORKFLOWS_DIR.glob("reusable-*.yml"))
         self.assertGreaterEqual(len(reusable_files), 7)
@@ -201,6 +263,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             self._assert_workflow_hardening(path.name, data)
             reusable_by_name[path.name] = data
 
+        self._assert_completion_toolchains(reusable_by_name["reusable-complete.yml"])
         self._assert_wave_and_publish_contracts(
             "reusable",
             reusable_by_name["reusable-release-please.yml"],
@@ -272,6 +335,63 @@ class WorkflowsAndCLITests(unittest.TestCase):
         texts = json.loads((ASSETS_DIR / "texts.json").read_text(encoding="utf-8"))
         self.assertNotIn("spmcast complete", json.dumps(texts))
 
+    def test_source_build_matches_the_release_backend(self) -> None:
+        constraints = (REPO_ROOT / ".github/build-constraints.txt").read_text().splitlines()
+        backend, = [line for line in constraints if line.startswith("setuptools")]
+        self.assertRegex(backend, r"^setuptools==[0-9]+\.[0-9]+\.[0-9]+$")
+        build_system = (REPO_ROOT / "pyproject.toml").read_text().split("[project]")[0]
+        self.assertIn(f'requires = ["{backend}"]', build_system.splitlines())
+
+    def test_hosted_workflows_install_from_the_defining_commit(self) -> None:
+        for path in WORKFLOWS_DIR.glob("reusable-*.yml"):
+            data = yaml.safe_load(path.read_text())
+            self.assertNotIn("spmcast_version", data[True]["workflow_call"]["inputs"])
+            installs = [s for _, s in _iter_steps(data) if "pip install" in s.get("run", "")]
+            self.assertTrue(installs, path.name)
+            for step in installs:
+                self.assertEqual(step["env"]["WORKFLOW_SHA"], "${{ job.workflow_sha }}")
+                self.assertEqual(step["env"]["WORKFLOW_REPO"], "${{ job.workflow_repository }}")
+                self.assertIn('git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}', step["run"])
+                result = subprocess.run(
+                    ["bash", "-ec", step["run"]],
+                    env={"WORKFLOW_SHA": "main", "WORKFLOW_REPO": "acme/spmcast"},
+                )
+                self.assertEqual(result.returncode, 1)
+            for job in data["jobs"].values():
+                self.assertNotIn("RELEASE_PRIVATE_KEY", job.get("secrets", {}))
+                if "secrets.RELEASE_PRIVATE_KEY" in str(job):
+                    self.assertEqual(job["environment"], "${{ inputs.environment }}")
+
+    def test_generation_requires_immutable_sources_and_explains_release_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "mono"
+            shutil.copytree(TEMPLATE_DIR, work, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
+            cfg = load_config(work)
+            self.assertRegex(DEFAULT_WORKFLOW_SHA, r"^[0-9a-f]{40}$")
+            example = (REPO_ROOT / "docs/workflows-and-security.md").read_text()
+            self.assertIn(f"reusable-publish.yml@{DEFAULT_WORKFLOW_SHA}", example)
+            for ref in ("main", "v0.1.0", "a" * 39, "a" * 40 + "\n"):
+                with self.assertRaisesRegex(ValueError, "commit SHA"):
+                    write_workflow_files(cfg, workflow_ref=ref)
+            for spec in ("spmcast==0.1.0", "git+https://github.com/acme/spmcast.git@main"):
+                with self.assertRaisesRegex(ValueError, "commit SHA"):
+                    write_workflow_files(cfg, mode="ejected", cli_spec=spec)
+            for mode in ("reusable", "ejected"):
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(cli_main(["--root", str(work), "generate-github", "--mode", mode]), 0)
+                    guidance = " ".join(json.loads(output.getvalue())["requiredSetup"])
+                self.assertIn("required reviewers on the spm-release", guidance)
+                self.assertIn("release/**", guidance)
+                self.assertIn("clone the pinned CLI source without release credentials", guidance)
+                for name in MANAGED_WORKFLOWS:
+                    content = (work / ".github/workflows" / name).read_text()
+                    self.assertIn("@" + DEFAULT_WORKFLOW_SHA, content)
+                    self.assertNotIn("spmcast==", content)
+                    self.assertNotIn("RELEASE_PRIVATE_KEY:", content)
+                    self.assertIn("release/** ruleset", content)
+                    if mode == "reusable":
+                        self.assertEqual(content, (TEMPLATE_DIR / ".github/workflows" / name).read_text())
+
     def test_generate_reusable_and_ejected_workflows_parse_as_valid_yaml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
@@ -284,7 +404,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
                     cfg,
                     mode=mode,
                     workflow_repo="acme/spmcast",
-                    workflow_ref="v0.1.0",
+                    workflow_ref="a" * 40,
                 )
                 self.assertTrue(written)
                 wf_files = sorted((work / ".github/workflows").glob("*.yml"))
@@ -301,6 +421,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
                         self.assertNotIn("acme/spmcast/.github/workflows/reusable-", wf.read_text(encoding="utf-8"))
                     # Ejected complete-publication.yml connects queue -> local ./publish.yml (#7)!
                     comp = yaml.safe_load((work / ".github/workflows/complete-publication.yml").read_text(encoding="utf-8"))
+                    self._assert_completion_toolchains(comp)
                     self.assertEqual(comp["jobs"]["complete"]["uses"], "./.github/workflows/publish.yml")
                     pub = yaml.safe_load((work / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
                     self.assertIn("workflow_call", pub.get(True) or pub.get("on"))
@@ -476,7 +597,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             (work / "spmcast.json").unlink()
 
             cfg = load_config(work, custom)
-            write_workflow_files(cfg, mode="reusable", workflow_repo="acme/spmcast", workflow_ref="v0.1.0")
+            write_workflow_files(cfg, mode="reusable", workflow_repo="acme/spmcast", workflow_ref="a" * 40)
             for wf_name in MANAGED_WORKFLOWS:
                 parsed = yaml.safe_load((work / ".github/workflows" / wf_name).read_text(encoding="utf-8"))
                 self._assert_workflow_hardening(f"custom-reusable/{wf_name}", parsed)

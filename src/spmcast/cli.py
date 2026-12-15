@@ -27,6 +27,7 @@ from .forge import GitHubForge
 from .git_utils import (
     append_github_summary,
     git,
+    load_json,
     run,
     write_github_output,
     write_json,
@@ -49,7 +50,7 @@ from .policy import (
     sync_shared_markers,
 )
 from .publish import MODES as PUBLISH_MODES, preflight_publish, publish_package, takeover_check
-from .queue import collect_batch_artifacts, discover_queue, summarize_batch_status
+from .queue import collect_batch_artifacts, collect_queue, discover_queue, queue_groups, summarize_batch_status
 from .rehearse import run_rehearsal
 
 
@@ -206,7 +207,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--skip-xcodebuild", action="store_true")
 
     # queue
-    sub.add_parser("queue", help="Discover pending publications in DAG order")
+    p_queue = sub.add_parser("queue", help="Discover pending publications in DAG order")
+    p_queue.add_argument("--plan-file", type=Path, help="Release groups shared by the queue jobs")
+    p_queue.add_argument("--group-index", type=int, help="Zero-based group in the plan to inspect")
+    modes = p_queue.add_mutually_exclusive_group()
+    modes.add_argument("--plan-runners", action="store_true", help="Group releases by publish toolchain")
+    modes.add_argument("--group-output", type=Path, help="Save the selected group result")
+    modes.add_argument("--collect", type=Path, help="Combine group results against the original plan")
 
     # batch-status
     p_bs = sub.add_parser("batch-status", help="Summarize batch publication job artifacts")
@@ -248,8 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_gg = sub.add_parser("generate-github", help="Generate Stage-3 reusable callers or Stage-2 ejected workflows")
     p_gg.add_argument("--mode", choices=("reusable", "ejected"), default="reusable")
     p_gg.add_argument("--workflow-repo", default=None, help="Owner/repo hosting reusable workflows (reusable mode)")
-    p_gg.add_argument("--workflow-ref", default=None, help="Tag or SHA of reusable workflows")
-    p_gg.add_argument("--cli-spec", default=None, help="pip package spec for ejected workflows")
+    p_gg.add_argument("--workflow-ref", default=None, help="Full commit SHA of reusable workflows")
+    p_gg.add_argument("--cli-spec", default=None, help="GitHub git+https URL with a full commit SHA for ejected workflows")
     p_gg.add_argument("--no-issue-forms", action="store_true")
 
     # CI helpers
@@ -533,7 +540,35 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if cmd == "queue":
-        pending, skipped = discover_queue(config)
+        if (args.plan_runners or args.group_output or args.collect) and not args.plan_file:
+            raise ValueError("Grouped queue operations require --plan-file")
+        if args.plan_runners:
+            groups = queue_groups(config, GitHubForge())
+            write_json(args.plan_file, groups)
+            # Only scheduling data belongs in the Actions matrix. Release history can be large.
+            matrix = [
+                {"index": index, "runner": group["runner"], "package": group.get("package", "")}
+                for index, group in enumerate(groups)
+            ]
+            write_github_output({
+                "groups": json.dumps({"include": matrix}, separators=(",", ":")),
+                "trusted_sha": git(config.root, "rev-parse", "HEAD"),
+            })
+            _emit(matrix)
+            return 0
+        if args.group_output or args.collect:
+            groups = load_json(args.plan_file)
+            if not isinstance(groups, list) or not groups:
+                raise ValueError("Expected a non-empty queue plan")
+            if args.group_output:
+                if args.group_index is None or not 0 <= args.group_index < len(groups):
+                    raise ValueError("Expected a valid --group-index for the queue plan")
+                pending, skipped = discover_queue(config, group=groups[args.group_index])
+                write_json(args.group_output, {"pending": pending, "skipped": skipped})
+                return 0
+            pending, skipped = collect_queue(config, args.collect, groups)
+        else:
+            pending, skipped = discover_queue(config)
         broken = [s for s in skipped if s.get("status") == "incomplete"]
         matrix = json.dumps({"include": pending}, separators=(",", ":"))
         write_github_output(
@@ -642,7 +677,15 @@ def _dispatch(args: argparse.Namespace) -> int:
             cli_spec=args.cli_spec,
             include_issue_forms=not args.no_issue_forms,
         )
-        _emit({"mode": args.mode, "written": written})
+        _emit({
+            "mode": args.mode,
+            "written": written,
+            "requiredSetup": [
+                "Verify that all runners can clone the pinned CLI source without release credentials.",
+                f"Configure required reviewers on the {config.publication.environment} environment.",
+                "Restrict creation and updates of release/** branches to release maintainers with a ruleset.",
+            ],
+        })
         return 0
 
     if cmd == "xcode":

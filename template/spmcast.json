@@ -34,8 +34,7 @@
       "iOS",
       "macOS"
     ],
-    "workflowRepo": "acme/spmcast",
-    "workflowRef": "v0.1.0"
+    "workflowRepo": "rudderlabs/spmcast"
   },
   "packages": {
     "core": {
