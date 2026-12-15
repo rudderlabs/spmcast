@@ -272,6 +272,13 @@ class WorkflowsAndCLITests(unittest.TestCase):
         texts = json.loads((ASSETS_DIR / "texts.json").read_text(encoding="utf-8"))
         self.assertNotIn("spmcast complete", json.dumps(texts))
 
+    def test_source_build_matches_the_release_backend(self) -> None:
+        constraints = (REPO_ROOT / ".github/build-constraints.txt").read_text().splitlines()
+        backend, = [line for line in constraints if line.startswith("setuptools")]
+        self.assertRegex(backend, r"^setuptools==[0-9]+\.[0-9]+\.[0-9]+$")
+        build_system = (REPO_ROOT / "pyproject.toml").read_text().split("[project]")[0]
+        self.assertIn(f'requires = ["{backend}"]', build_system.splitlines())
+
     def test_hosted_workflows_install_from_the_defining_commit(self) -> None:
         for path in WORKFLOWS_DIR.glob("reusable-*.yml"):
             data = yaml.safe_load(path.read_text())
