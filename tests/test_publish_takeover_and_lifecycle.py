@@ -26,7 +26,7 @@ from spmcast.publish import (
     verify_merged,
     verify_tree,
 )
-from spmcast.queue import discover_queue, release_state, summarize_batch_status
+from spmcast.queue import collect_queue, discover_queue, queue_groups, release_state, summarize_batch_status
 from spmcast.rehearse import LocalModeledForge, _init_bare_remote
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "template"
@@ -94,6 +94,77 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             git(work, "update-ref", "refs/remotes/origin/main", sha)
             self.assertIsNone(state())
             verify.assert_called_once_with(work, cfg, "core", "1.0.0", sha)
+
+    def test_queue_groups_follow_release_runners_and_trusted_xcode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work, _, cfg, forge, mirrors = self._setup_workspace(root)
+            self.assertEqual(queue_groups(cfg, forge)[0]["items"], [])
+            raw = load_json(cfg.config_path)
+            raw["packages"]["core"]["runner"] = "macos-26"
+            raw["packages"]["networking"]["runner"] = "macos-26"
+            write_json(cfg.config_path, raw)
+            commit_all(work, "release on macos-26")
+            for key in cfg.packages:
+                tag = cfg.package(key).component + "-1.0.0"
+                git(work, "tag", tag)
+                forge.add_source_release(cfg.repository.full_name, tag)
+            del raw["packages"]["core"]["runner"]
+            raw["packages"]["networking"]["xcode"] = "26.2"
+            write_json(cfg.config_path, raw)
+            commit_all(work, "change current runner and Xcode")
+            git(work, "push", "--quiet", "origin", "main")
+            cfg = load_config(work)
+            groups = queue_groups(cfg, forge)
+            self.assertEqual(
+                {g["package"]: g["runner"] for g in groups},
+                {"core": "macos-26", "networking": "macos-26", "analytics": "macos-15"},
+            )
+            groups.reverse()
+            for index, group in enumerate(groups):
+                pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors, group=group)
+                self.assertEqual(skipped, [])
+                write_json(root / f"queue-{index}.json", {"pending": pending, "skipped": skipped})
+            pending, skipped = collect_queue(cfg, root, groups)
+            self.assertEqual([i["package"] for i in pending], list(cfg.topological_order()))
+            with self.assertRaises(FileNotFoundError):
+                collect_queue(cfg, root, groups + [groups[0]])
+            with self.assertRaisesRegex(ValueError, "Unexpected or duplicate"):
+                collect_queue(cfg, root, list(reversed(groups)))
+
+            # A historical runner loses eligibility when the trusted allowlist changes.
+            raw["ci"]["allowedRunners"] = ["macos-15"]
+            del raw["packages"]["networking"]["runner"]
+            write_json(cfg.config_path, raw)
+            restricted = queue_groups(load_config(work), forge)
+            self.assertEqual([g["runner"] for g in restricted], ["macos-15"])
+            self.assertEqual({e["package"] for e in restricted[0]["errors"]}, {"core", "networking"})
+
+            git(work, "tag", "-f", "core-kit-1.0.0")
+            core = next(g for g in groups if g["package"] == "core")
+            pending, skipped = discover_queue(cfg, forge=forge, mirror_map=mirrors, group=core)
+            self.assertEqual(pending, [])
+            self.assertIn("changed after queue planning", skipped[0]["error"])
+
+    @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
+    def test_export_is_independent_of_job_environment(self) -> None:
+        from spmcast.export import export_package
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work, _, cfg, _, _ = self._setup_workspace(Path(tmp))
+            manifest = work / "Package.swift"
+            text = manifest.read_text().replace("import PackageDescription", "import PackageDescription\nimport Foundation")
+            text = text.replace('resources: [.process("Resources")]', 'resources: [.process("Resources")], '
+                                'swiftSettings: [.define(ProcessInfo.processInfo.environment["JOB_SETTING"] ?? "STABLE")]')
+            manifest.write_text(text)
+            commit_all(work, "read a job-specific manifest setting")
+            sha = git(work, "rev-parse", "HEAD")
+            dest = Path(tmp) / "export"
+            with patch.dict(os.environ, JOB_SETTING="PUBLISH"):
+                provenance = export_package(cfg, "core", "1.0.0", dest)
+            self.assertIn("STABLE", (dest / "Package.swift").read_text())
+            with patch.dict(os.environ, JOB_SETTING="COMPLETE"):
+                self.assertEqual(verify_merged(dest, cfg, "core", "1.0.0", sha), provenance)
 
     @unittest.skipUnless(shutil.which("swift"), "swift toolchain not installed")
     def test_rejects_self_consistent_publication_against_original_commit(self) -> None:

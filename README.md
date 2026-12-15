@@ -26,7 +26,7 @@ Source Monorepo (one Package.swift, one CI, atomic cross-package PRs)
 
 ## Key Capabilities
 
-- **Zero runtime dependencies:** Pure Python 3.10+ standard library CLI. Planning, DAG wave ordering, queue inspection, and anchor validation run on cheap Linux (`ubuntu-latest`) runners while Swift/Xcode builds run on macOS.
+- **Zero runtime dependencies:** Pure Python 3.10+ standard library CLI. Planning, dependency ordering, and anchor validation run on Linux. Queue verification uses each package’s publish runner and Xcode selection.
 - **Arbitrary package DAGs:** Supports multi-level internal package dependencies (`CoreKit -> NetworkingKit -> AnalyticsKit`) with topological wave ordering and dependency-readiness gates (`awaiting_dependency`).
 - **Multi-target and multi-product packages:** Supports both concise single-target packages (`"target": "CoreKit"`) and multi-target/multi-product packages with `.process`/`.copy` resources and `swiftSettings`.
 - **Safe shared-code vendoring:** Automatically enforces Swift `package`/`internal` access on shared targets (blocking accidental `public`/`open` API leaks) and tracks changes via reviewed `shared-source.json` markers.

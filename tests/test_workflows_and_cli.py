@@ -188,6 +188,23 @@ class WorkflowsAndCLITests(unittest.TestCase):
             runs = " ".join(s.get("run", "") for s in job_steps)
             self.assertIn('user.name "spmcast[bot]"', runs, f"{label} abandon {job_name} missing fallback bot identity")
 
+    def _assert_completion_toolchains(self, workflow: dict) -> None:
+        jobs = workflow["jobs"]
+        self.assertIn("queue --plan-runners", jobs["toolchains"]["steps"][-1]["run"])
+        inspect = jobs["inspect"]
+        self.assertEqual(inspect["runs-on"], "${{ matrix.runner }}")
+        self.assertEqual(inspect["strategy"]["matrix"], "${{ fromJSON(needs.toolchains.outputs.groups) }}")
+        for job in (inspect, jobs["pending"]):
+            self.assertEqual(job["steps"][0]["with"]["ref"], "${{ needs.toolchains.outputs.trusted_sha }}")
+        commands = [s.get("run", "") for s in inspect["steps"]]
+        select = next(i for i, cmd in enumerate(commands) if 'xcode --package "$PACKAGE"' in cmd)
+        check = next(i for i, cmd in enumerate(commands) if "queue --group-output" in cmd)
+        self.assertLess(select, check)
+        self.assertEqual(inspect["steps"][select]["env"]["PACKAGE"], "${{ matrix.package }}")
+        self.assertEqual(inspect["steps"][check]["env"]["QUEUE_GROUP"], "${{ toJSON(matrix) }}")
+        self.assertIn("queue --collect", next(s["run"] for s in jobs["pending"]["steps"] if s.get("id") == "plan"))
+        self.assertEqual(jobs["complete"]["needs"], "pending")
+
     def test_all_reusable_workflows_are_valid_yaml_with_workflow_call(self) -> None:
         reusable_files = sorted(WORKFLOWS_DIR.glob("reusable-*.yml"))
         self.assertGreaterEqual(len(reusable_files), 7)
@@ -201,6 +218,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             self._assert_workflow_hardening(path.name, data)
             reusable_by_name[path.name] = data
 
+        self._assert_completion_toolchains(reusable_by_name["reusable-complete.yml"])
         self._assert_wave_and_publish_contracts(
             "reusable",
             reusable_by_name["reusable-release-please.yml"],
@@ -358,6 +376,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
                         self.assertNotIn("acme/spmcast/.github/workflows/reusable-", wf.read_text(encoding="utf-8"))
                     # Ejected complete-publication.yml connects queue -> local ./publish.yml (#7)!
                     comp = yaml.safe_load((work / ".github/workflows/complete-publication.yml").read_text(encoding="utf-8"))
+                    self._assert_completion_toolchains(comp)
                     self.assertEqual(comp["jobs"]["complete"]["uses"], "./.github/workflows/publish.yml")
                     pub = yaml.safe_load((work / ".github/workflows/publish.yml").read_text(encoding="utf-8"))
                     self.assertIn("workflow_call", pub.get(True) or pub.get("on"))

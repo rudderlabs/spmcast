@@ -1,6 +1,7 @@
 """Durable publication completion queue (DAG-ordered) and batch publication status reporting."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 from typing import Any
@@ -78,32 +79,94 @@ def _discover_source_intents(config: WorkspaceConfig, forge: GitHubForge) -> dic
     return intents
 
 
+def _source_commit(config: WorkspaceConfig, tag: str, version: str) -> str:
+    if not SEMVER_RE.fullmatch(version):
+        raise ValueError(f"Malformed component release tag: {tag}")
+    tip = exact_ref(config.root, f"refs/tags/{tag}")
+    return git(config.root, "rev-parse", f"{tip}^{{commit}}")
+
+
+def queue_groups(config: WorkspaceConfig, forge: GitHubForge) -> list[dict[str, Any]]:
+    """Group source tags by the same runner and trusted Xcode selection as publish."""
+    groups: dict[tuple[str, str | None], dict[str, Any]] = {}
+    errors = []
+    path = config.config_path.relative_to(config.root).as_posix()
+    for key, intents in _discover_source_intents(config, forge).items():
+        for tag, version in intents:
+            try:
+                sha = _source_commit(config, tag, version)
+                source_line(config, key, sha, version)
+                snapshot = json.loads(git(config.root, "show", f"{sha}:{path}"))
+                requested = snapshot["packages"][key].get("runner") or config.ci.default_runner
+                runner = config.validate_runner(requested, context=key)
+                group = groups.setdefault(
+                    (runner, config.xcode_for(key)), {"runner": runner, "package": key, "items": []}
+                )
+                group["items"].append({"package": key, "version": version, "source_sha": sha})
+            except FAILURES + (TypeError, AttributeError) as error:
+                # A bad tag must not prevent unrelated packages from completing.
+                errors.append(
+                    {"package": key, "version": version, "status": "incomplete", "error": str(error)}
+                )
+    result = list(groups.values()) or [{"runner": "ubuntu-latest", "items": []}]
+    if errors:
+        result[0]["errors"] = errors
+    return result
+
+
+def collect_queue(
+    config: WorkspaceConfig, directory: Path, groups: list[dict[str, Any]]
+) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+    """Require one result per group and restore dependency order across runners."""
+    if not groups:
+        raise ValueError("Expected at least one queue result")
+    pending, skipped = [], []
+    for index, group in enumerate(groups):
+        result = load_json(directory / f"queue-{index}.json")
+        for item in result["pending"]:
+            if item not in group["items"] or item in pending:
+                raise ValueError(f"Unexpected or duplicate pending release in queue group {index}")
+            pending.append(item)
+        skipped.extend(result["skipped"])
+    order = {key: i for i, key in enumerate(config.topological_order())}
+    pending.sort(key=lambda item: (order[item["package"]], semver_tuple(item["version"])))
+    return pending, skipped
+
+
 def discover_queue(
     config: WorkspaceConfig,
     *,
     forge: GitHubForge | None = None,
     mirror_map: dict[str, Path] | None = None,
+    group: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
     """Compute pending publications in topological DAG order; broken items are reported and skipped."""
     if config.publication.strategy == "reviewed-pr":
         config.require_bot_login()
     client = forge or GitHubForge()
-    raw_intents = _discover_source_intents(config, client)
+    planned = {}
+    if group is None:
+        raw_intents = _discover_source_intents(config, client)
+    else:
+        raw_intents = {}
+        for item in group["items"]:
+            key, version = item["package"], item["version"]
+            raw_intents.setdefault(key, []).append((f"{config.package(key).component}-{version}", version))
+            planned[key, version] = item["source_sha"]
     pending: list[dict[str, str]] = []
-    skipped: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = list((group or {}).get("errors", []))
     authenticated = config.publication.visibility == "private"
 
     for key in config.topological_order():
-        pkg = config.package(key)
         pkg_intents: list[dict[str, str]] = []
         bases: dict[str, str | None] = {}
         lineless: dict[str, str] = {}
 
         for tag, version in raw_intents.get(key, []):
             try:
-                if not SEMVER_RE.fullmatch(version):
-                    raise ValueError(f"Malformed component release tag: {tag}")
-                sha = git(config.root, "rev-parse", f"refs/tags/{tag}^{{commit}}")
+                sha = _source_commit(config, tag, version)
+                if group is not None and sha != planned[key, version]:
+                    raise ValueError(f"Source tag {tag} changed after queue planning")
                 try:
                     bases[version] = public_base(config, source_line(config, key, sha, version), version)
                 except ValueError as error:

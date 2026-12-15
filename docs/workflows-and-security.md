@@ -100,6 +100,12 @@ jobs:
 3. A human reviews the exported diff and `.publication.json`, then merges the PR.
 4. Maintainer runs **Tag & Release Packages** (`spmcast queue` -> `spmcast publish`). The tool exports the approved source commit in a clean Git worktree, compares the merged files and recorded hashes against that export, creates the immutable plain SemVer tag (`1.0.0`), creates the GitHub Release, and runs `spmcast verify-consumer`.
 
+### Completion checks
+
+The completion workflow groups releases by publish runner and Xcode version. The source commit can request a runner from the trusted allowlist. The trusted configuration supplies the default runner and Xcode selection. Each group checks its source tags again before verifying exports. The workflow collects all group results and restores dependency order before publishing pending items.
+
+SwiftPM evaluates the manifest with only the toolchain, path, home, temporary directory, and locale settings. Keep the manifest independent of machine-specific values. Pin Xcode when a release depends on a particular toolchain. A changed tag or mismatched export marks the item incomplete. If a group result is missing, the workflow stops before publication.
+
 ### `direct-push` (Faster for internal or single-maintainer repositories)
 
 When branch protection allows the release bot to push directly to the default branch, set `"strategy": "direct-push"` in `spmcast.json`. `spmcast publish` exports, validates, commits, pushes `main`, pushes the immutable tag, creates the GitHub Release, and runs `verify-consumer` in one step.

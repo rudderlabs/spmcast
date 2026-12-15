@@ -49,7 +49,7 @@ from .policy import (
     sync_shared_markers,
 )
 from .publish import MODES as PUBLISH_MODES, preflight_publish, publish_package, takeover_check
-from .queue import collect_batch_artifacts, discover_queue, summarize_batch_status
+from .queue import collect_batch_artifacts, collect_queue, discover_queue, queue_groups, summarize_batch_status
 from .rehearse import run_rehearsal
 
 
@@ -206,7 +206,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pub.add_argument("--skip-xcodebuild", action="store_true")
 
     # queue
-    sub.add_parser("queue", help="Discover pending publications in DAG order")
+    p_queue = sub.add_parser("queue", help="Discover pending publications in DAG order")
+    modes = p_queue.add_mutually_exclusive_group()
+    modes.add_argument("--plan-runners", action="store_true", help="Group releases by publish toolchain")
+    modes.add_argument("--group-output", type=Path, help="Check QUEUE_GROUP and save its result")
+    modes.add_argument("--collect", type=Path, help="Combine results against the original QUEUE_GROUPS plan")
 
     # batch-status
     p_bs = sub.add_parser("batch-status", help="Summarize batch publication job artifacts")
@@ -533,7 +537,23 @@ def _dispatch(args: argparse.Namespace) -> int:
         return 0
 
     if cmd == "queue":
-        pending, skipped = discover_queue(config)
+        if args.plan_runners:
+            groups = queue_groups(config, GitHubForge())
+            write_github_output({
+                "groups": json.dumps({"include": groups}, separators=(",", ":")),
+                "trusted_sha": git(config.root, "rev-parse", "HEAD"),
+            })
+            _emit(groups)
+            return 0
+        if args.group_output:
+            group = json.loads(os.environ["QUEUE_GROUP"])
+            pending, skipped = discover_queue(config, group=group)
+            write_json(args.group_output, {"pending": pending, "skipped": skipped})
+            return 0
+        if args.collect:
+            pending, skipped = collect_queue(config, args.collect, json.loads(os.environ["QUEUE_GROUPS"])["include"])
+        else:
+            pending, skipped = discover_queue(config)
         broken = [s for s in skipped if s.get("status") == "incomplete"]
         matrix = json.dumps({"include": pending}, separators=(",", ":"))
         write_github_output(

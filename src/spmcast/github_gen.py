@@ -703,14 +703,13 @@ concurrency:
   group: publication-recovery
   cancel-in-progress: false
 jobs:
-  pending:
+  toolchains:
     if: github.repository == '{repo_full}' && vars.RELEASES_ENABLED == 'true' && github.ref == 'refs/heads/{branch}'
     runs-on: ubuntu-latest
-    environment: {env_name}
     outputs:
-      pending: ${{{{ steps.plan.outputs.pending }}}}
-      matrix: ${{{{ steps.plan.outputs.matrix }}}}
-      broken: ${{{{ steps.plan.outputs.broken }}}}
+      groups: ${{{{ steps.plan.outputs.groups }}}}
+      attempt: ${{{{ github.run_attempt }}}}
+      trusted_sha: ${{{{ steps.plan.outputs.trusted_sha }}}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -718,6 +717,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 {install_step}
+      - name: Group source releases by publish runner and Xcode
+        id: plan
+        env:
+          CONFIG_PATH: "{config_rel}"
+          GH_TOKEN: ${{{{ github.token }}}}
+        run: spmcast --root . --config "$CONFIG_PATH" queue --plan-runners
+
+  inspect:
+    needs: toolchains
+    strategy:
+      fail-fast: false
+      matrix: ${{{{ fromJSON(needs.toolchains.outputs.groups) }}}}
+    runs-on: ${{{{ matrix.runner }}}}
+    environment: {env_name}
+    env:
+      GROUP_INDEX: ${{{{ strategy.job-index }}}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{{{ needs.toolchains.outputs.trusted_sha }}}}
+          fetch-depth: 0
+          persist-credentials: false
+{install_step}
+      - name: Select the publish toolchain
+        if: matrix.package != ''
+        env:
+          CONFIG_PATH: "{config_rel}"
+          PACKAGE: ${{{{ matrix.package }}}}
+        run: spmcast --root . --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - id: meta
         env:
           CONFIG_PATH: "{config_rel}"
@@ -738,12 +766,45 @@ jobs:
           repositories: ${{{{ steps.meta.outputs.allowlist_repositories }}}}
           permission-contents: read
           permission-pull-requests: read
-      - id: plan
+      - name: Check publications against fresh exports
         env:
           CONFIG_PATH: "{config_rel}"
+          QUEUE_GROUP: ${{{{ toJSON(matrix) }}}}
           GH_TOKEN: ${{{{ steps.meta.outputs.visibility == 'private' && steps.read_token.outputs.token || github.token }}}}
           SPMCAST_READ_TOKEN: ${{{{ steps.read_token.outputs.token }}}}
-        run: spmcast --root . --config "$CONFIG_PATH" queue
+        run: spmcast --root . --config "$CONFIG_PATH" queue --group-output "$RUNNER_TEMP/queue-$GROUP_INDEX.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-${{{{ needs.toolchains.outputs.attempt }}}}-${{{{ strategy.job-index }}}}
+          path: ${{{{ runner.temp }}}}/queue-${{{{ strategy.job-index }}}}.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+  pending:
+    needs: [toolchains, inspect]
+    runs-on: ubuntu-latest
+    outputs:
+      pending: ${{{{ steps.plan.outputs.pending }}}}
+      matrix: ${{{{ steps.plan.outputs.matrix }}}}
+      broken: ${{{{ steps.plan.outputs.broken }}}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{{{ needs.toolchains.outputs.trusted_sha }}}}
+          persist-credentials: false
+{install_step}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: queue-${{{{ needs.toolchains.outputs.attempt }}}}-*
+          path: ${{{{ runner.temp }}}}/queue
+          merge-multiple: true
+      - name: Restore dependency order across runners
+        id: plan
+        env:
+          CONFIG_PATH: "{config_rel}"
+          QUEUE_GROUPS: ${{{{ needs.toolchains.outputs.groups }}}}
+        run: spmcast --root . --config "$CONFIG_PATH" queue --collect "$RUNNER_TEMP/queue"
       - if: steps.plan.outputs.broken == 'true'
         run: |
           echo "Some queue items are incomplete; remaining valid items still proceed."
