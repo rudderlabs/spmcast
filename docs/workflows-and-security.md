@@ -74,7 +74,7 @@ Because `reusable-publish.yml` exports structured outputs (`status`, `package`, 
 ```yaml
 jobs:
   publish:
-    uses: rudderlabs/spmcast/.github/workflows/reusable-publish.yml@3686af6554fc93fedef29371d10a37c386c94ff2
+    uses: rudderlabs/spmcast/.github/workflows/reusable-publish.yml@b7132faa4e97f61c73adb2ca50c768083e47057f
     with:
       package: ${{ inputs.package }}
       version: ${{ inputs.version }}
