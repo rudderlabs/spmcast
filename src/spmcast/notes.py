@@ -73,10 +73,15 @@ def render_notes(config: WorkspaceConfig, pkg: PackageConfig, version: str, chan
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def pull_references(block: str) -> list[tuple[str, int]]:
+def pull_references(config: WorkspaceConfig, block: str) -> list[tuple[str, int]]:
     seen: list[tuple[str, int]] = []
     for match in REFERENCE_RE.finditer(block):
-        item = (match[3], int(match[1]))
+        # Keep external links in the notes, but only fetch metadata for this monorepo.
+        if match[2].casefold() != config.repository.host.casefold():
+            continue
+        if match[3].casefold() != config.repository.full_name.casefold():
+            continue
+        item = (config.repository.full_name, int(match[1]))
         if item not in seen:
             seen.append(item)
     return seen
@@ -86,7 +91,7 @@ def render_whats_changed(config: WorkspaceConfig, block: str, forge: GitHubForge
     client = forge or GitHubForge()
     try:
         lines: list[str] = []
-        for repo, number in pull_references(block):
+        for repo, number in pull_references(config, block):
             pr = client.get_pull(repo, number)
             lines.append(
                 config.render_text(

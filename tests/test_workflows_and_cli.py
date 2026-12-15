@@ -1,6 +1,7 @@
 """Tests for Stage 3 reusable workflows, Stage 2 ejected workflow generator, and CLI commands."""
 from __future__ import annotations
 
+from dataclasses import replace
 import io
 import json
 import os
@@ -14,8 +15,9 @@ import yaml
 
 from spmcast.cli import main as cli_main
 from spmcast.config import DEFAULT_WORKFLOW_SHA, ConfigError, load_config
-from spmcast.git_utils import commit_all, git, run
+from spmcast.git_utils import commit_all, git, run, write_github_output
 from spmcast.github_gen import MANAGED_WORKFLOWS, stale_github_files, sync_github_files, write_workflow_files
+from spmcast.notes import render_whats_changed
 from spmcast.policy import PINNED_RE, unpinned_actions
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -152,6 +154,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
         # CI must validate policy_runner via plan output, include lint job on policy_runner, run Xcode selection,
         # use disjoint sibling checkouts in plan/export, and mint per-package private read tokens via dedicated read App.
         self.assertEqual(ci["jobs"]["policy"]["runs-on"], "${{ needs.plan.outputs.policy_runner }}")
+        self.assertEqual(ci["jobs"]["policy"]["timeout-minutes"], 20)
         self.assertIn("lint", ci["jobs"], f"{label} CI missing optional lint job")
         self.assertEqual(ci["jobs"]["lint"]["runs-on"], "${{ needs.plan.outputs.policy_runner }}")
         self.assertIn("plan", ci["jobs"]["lint"]["needs"])
@@ -478,6 +481,50 @@ class WorkflowsAndCLITests(unittest.TestCase):
                 self.assertEqual(cli_main(["ci-ok"]), 0)
             with patch.dict("os.environ", {"NEEDS": json.dumps({"a": {"result": "failure"}})}):
                 self.assertEqual(cli_main(["ci-ok"]), 1)
+
+    def test_workflow_values_are_literal_in_both_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "mono"
+            shutil.copytree(TEMPLATE_DIR, root, ignore=shutil.ignore_patterns(".build", ".swiftpm"))
+            cfg = load_config(root)
+            for mode in ("reusable", "ejected"):
+                for bad in (
+                    replace(cfg, repository=replace(cfg.repository, owner="invalid owner")),
+                    replace(cfg, repository=replace(cfg.repository, default_branch="bad'branch")),
+                    replace(cfg, publication=replace(cfg.publication, environment="line\nbreak")),
+                    replace(cfg, ci=replace(cfg.ci, default_runner="${{ runner.name }}")),
+                    replace(cfg, config_path=root / "${{ github.ref }}.json"),
+                ):
+                    with self.assertRaises(ValueError):
+                        write_workflow_files(bad, mode=mode)
+                custom = replace(cfg, publication=replace(cfg.publication, environment='Release: "Swift"'))
+                write_workflow_files(custom, mode=mode)
+                workflow = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())
+                job = workflow["jobs"]["publish"]
+                self.assertEqual(job.get("with", job)["environment"], custom.publication.environment)
+
+    def test_github_outputs_reject_multiline_batches_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "outputs"
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
+                write_github_output({"branch": "main"})
+                for value in ("one\ntwo", "one\rtwo"):
+                    with self.assertRaises(ValueError):
+                        write_github_output({"first": "ok", "second": value})
+                self.assertEqual(target.read_text(), "branch=main\n")
+
+    def test_release_notes_only_fetch_source_pull_requests(self) -> None:
+        cfg = load_config(TEMPLATE_DIR)
+        block = (
+            "[#1](https://github.com/acme/acme-swift-monorepo/pull/1) "
+            "[#2](https://github.com/acme/other/pull/2) "
+            "[#3](https://example.com/acme/acme-swift-monorepo/pull/3)"
+        )
+        with patch("spmcast.notes.GitHubForge") as client:
+            lookup = client.return_value.get_pull
+            lookup.return_value = {"title": "Source PR", "user": {"login": "dev"}, "html_url": "https://example.com"}
+            self.assertIn("Source PR", render_whats_changed(cfg, block))
+            lookup.assert_called_once_with(cfg.repository.full_name, 1)
 
     def test_custom_config_path_consistent_and_confined_across_cli_commands(self) -> None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_str:
