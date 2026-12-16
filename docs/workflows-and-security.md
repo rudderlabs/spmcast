@@ -118,5 +118,6 @@ When branch protection allows the release bot to push directly to the default br
 
 - **Trusted tooling checkout:** Publication workflows check out `main` (trusted config/allowlist) separately from `source_sha` (released code).
 - **Allowlist gate:** Publication refuses any destination repository not listed in the trusted checkout's allowlist.
-- **No tag rewrites or force pushes:** Tags are created once and verified via `git ls-remote`. For a published version, release a correction. For an untagged version, use `spmcast abandon`. If its `discard/<key>/<version>` branch has diverged, the push stops. Review the existing branch before retrying.
+- **No tag rewrites or force pushes.** Tags are created once and verified via `git ls-remote`. For a published version, release a correction. For an untagged version, use `spmcast abandon`.
+- **Retrying a rollback.** If the push succeeds but PR creation fails, rerun `spmcast abandon`. The retry checks the commit message and release SHA on `discard/<key>/<version>`. It repeats the revert on the original parent in a temporary worktree. If the parent is still on the release branch and the files match, the retry reuses the pushed commit. Otherwise it stops and leaves the branch intact.
 - **Drift rejection:** Merged PRs and existing tags must match a fresh export from the source commit. Changing both files and their recorded hashes fails verification. Queue checks need Swift and the source history for each published tag.

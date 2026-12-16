@@ -1,6 +1,7 @@
 """Tests for publication (reviewed-PR + direct-push), takeover, abandon, anchor, maintenance, and notes."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from spmcast.abandon import check_abandon, discard_public_side, rollback_monorep
 from spmcast.anchor import validate_anchor
 from spmcast.ci import unpublished_external_dependencies
 from spmcast.config import ConfigError, load_config
-from spmcast.git_utils import CommandError, commit_all, file_hashes, git, isolated_env, load_json, run, write_json
+from spmcast.git_utils import commit_all, file_hashes, git, isolated_env, load_json, run, write_json
 from spmcast.maintenance import create_maintenance_branch, source_line, validate_target_branch
 from spmcast.notes import previous_semver_tag, render_release_body
 from spmcast.policy import inventory_problems, sync_dependency_policy, sync_shared_markers
@@ -293,6 +294,37 @@ class PublicationAndLifecycleTests(unittest.TestCase):
                 os.environ.clear()
                 os.environ.update(old_env)
 
+    def test_rollback_reuses_pushed_revert_after_pr_creation_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work, remotes, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
+            cfg = replace(cfg, publication=replace(cfg.publication, release_provider="manual"))
+            (work / "Packages/CoreKit/version.txt").write_text("1.0.1\n")
+            commit_all(work, "chore: release 1.0.1")
+            tag = "refs/tags/core-kit-1.0.1"
+            git(work, "tag", "core-kit-1.0.1")
+            git(work, "push", "--quiet", "origin", "main", tag)
+            plan = check_abandon(cfg, forge, "core", "1.0.1", mirror_map=mirrors)
+            with patch.object(forge, "create_pull", side_effect=RuntimeError("PR creation failed")):
+                with self.assertRaisesRegex(RuntimeError, "PR creation failed"):
+                    rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
+            ref = "refs/heads/discard/core/1.0.1"
+            pushed = git(work, "ls-remote", "origin", ref).split()[0]
+            self.assertTrue(git(work, "ls-remote", "origin", tag))
+
+            # Retry from a fresh clone of main without the discard commit.
+            (work / "README.md").write_text("Unrelated change\n")
+            commit_all(work, "docs: update readme")
+            git(work, "push", "--quiet", "origin", "main")
+            fresh = Path(tmp) / "retry"
+            remote = remotes / "acme-swift-monorepo.git"
+            run(["git", "clone", "--quiet", "--single-branch", "--no-local", remote, fresh])
+            cfg = replace(load_config(fresh), publication=cfg.publication)
+            retry = check_abandon(cfg, forge, "core", "1.0.1", mirror_map=mirrors)
+            number = rollback_monorepo_side(cfg, forge, "core", "1.0.1", retry, mirror_map=mirrors)
+            self.assertEqual(forge.get_pull(cfg.repository.full_name, number)["head"]["sha"], pushed)
+            self.assertEqual(git(work, "ls-remote", "origin", ref).split()[0], pushed)
+            self.assertFalse(git(work, "ls-remote", "origin", tag))
+
     def test_rollback_preserves_divergent_discard_branch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             work, _, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
@@ -300,13 +332,23 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             sha = commit_all(work, "chore: release 1.0.1")
             git(work, "push", "--quiet", "origin", "main")
             ref = "refs/heads/discard/core/1.0.1"
-            git(work, "commit", "--allow-empty", "-m", "preserve existing work")
-            git(work, "push", "--quiet", "origin", f"HEAD:{ref}")
-            before = git(work, "ls-remote", "origin", ref)
+            message = cfg.render_text("discardCommit", key="core", component="core-kit", version="1.0.1", sha=sha)
             plan = {"branch": "main", "component": "core-kit", "tag": "core-kit-1.0.1", "sha": sha, "rollback": None}
-            with self.assertRaisesRegex(CommandError, "rejected"):
-                rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
-            self.assertEqual(git(work, "ls-remote", "origin", ref), before)
+            original = git(work, "rev-parse", "HEAD^")
+            git(work, "commit", "--allow-empty", "-m", "unrelated work outside main")
+            for case, tree, parent, body in (
+                ("wrong tree", "HEAD^{tree}", sha, message),
+                ("wrong release", f"{original}^{{tree}}", sha, message.replace(sha, original)),
+                ("wrong parent", f"{original}^{{tree}}", "HEAD", message),
+            ):
+                with self.subTest(case=case):
+                    tip = git(work, "commit-tree", tree, "-p", parent, "-m", body)
+                    git(work, "push", "--quiet", "origin", f"{tip}:{ref}")
+                    with self.assertRaisesRegex(ValueError, "discard/core/1.0.1"):
+                        rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
+                    self.assertEqual(git(work, "ls-remote", "origin", ref).split()[0], tip)
+                    self.assertEqual(forge.list_pulls(cfg.repository.full_name, "acme", "discard/core/1.0.1"), [])
+                    git(work, "push", "--quiet", "origin", f":{ref}")
 
     def test_abandon_discards_unpublished_version_and_refuses_tagged_version(self) -> None:
         if shutil.which("swift") is None:
