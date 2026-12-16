@@ -54,7 +54,7 @@
 | `host` | No | `"github.com"` | Git forge host used to build default repository URLs and release links. |
 | `owner` | Yes | — | Default organization or user owning the monorepo and publication repositories. |
 | `name` | Yes | — | Monorepo repository name. Also checked to prevent leaking monorepo references into exported manifests. |
-| `defaultBranch` | No | `"main"` | Primary development and release branch name. |
+| `defaultBranch` | No | `"main"` | Primary development and release branch name. Workflow generation accepts ASCII letters, digits, underscores, dots, slashes and hyphens. Start with a letter, digit or underscore. |
 
 ### `publication`
 
@@ -65,10 +65,10 @@
 | `bot.login` | `""` | Required GitHub App bot login for `reviewed-pr` identity verification (e.g. `"my-app[bot]"`). |
 | `bot.emailPattern` | Auto-derived | Regex validating `git config user.email` for bot commits. |
 | `allowlistFile` | `"release/allowlist.json"` | Optional separate allowlist mapping package keys to destination repositories so `CODEOWNERS` can lock write targets independently. Set to `null` to derive the allowlist from `packages`. |
-| `textsFile` | `"release/texts.json"` | Optional JSON overrides for commit messages, PR bodies, and release notes templates. |
+| `textsFile` | `"release/texts.json"` | Optional JSON overrides for commit messages, PR bodies, and release notes templates. Keep `{sha}` in `discardCommit` so a retry can verify the release being reverted. |
 | `templatesDir` | `"release/templates"` | Optional directory overriding `README-block.md`, `CONTRIBUTING.md`, or `CODEOWNERS`. |
 | `releaseProvider` | `"release-please"` | `"release-please"` validates `.release-please-manifest.json` and discovers queue intent from component GitHub Releases. `"manual"` discovers queue intent from local `<component>-X.Y.Z` Git tags. |
-| `environment` | `"spm-release"` | GitHub Actions Environment used by generated release workflows. |
+| `environment` | `"spm-release"` | GitHub Actions environment for release workflows. Use a single-line literal name. Workflow generation also requires literal runner names and configuration paths. |
 | `codeownersTeam` | `"maintainers"` | Team name injected into generated publication `.github/CODEOWNERS`. |
 | `requirePinnedActions` | `false` | When `true`, `spmcast check` rejects workflow `uses:` references that are not pinned to 40-character commit SHAs. |
 

@@ -56,7 +56,7 @@ ISSUE_FORMS = {
 
 
 def _yaml_quote(value: str) -> str:
-    return json.dumps(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def render_issue_form(
@@ -106,6 +106,23 @@ def sync_dropdown_text(text: str, keys: list[str]) -> str:
     return result
 
 
+def _workflow_inputs(config: WorkspaceConfig) -> tuple[str, str, str, str]:
+    """Validate values used in Actions expressions and encode YAML scalars separately."""
+    if not REPO_RE.fullmatch(config.repository.full_name):
+        raise ValueError("Expected repository owner and name in owner/repo format")
+    branch = config.repository.default_branch
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", branch):
+        raise ValueError("Expected a literal default branch name for workflow generation")
+
+    def scalar(value: str) -> str:
+        if not value.strip() or not value.isprintable() or "${{" in value:
+            raise ValueError("Expected a single-line literal workflow value")
+        return _yaml_quote(value)
+
+    relative_path = config.config_path.relative_to(config.root).as_posix()
+    return branch, scalar(config.publication.environment), scalar(config.ci.default_runner), scalar(relative_path)
+
+
 def render_reusable_callers(
     config: WorkspaceConfig,
     *,
@@ -115,15 +132,13 @@ def render_reusable_callers(
     """Generate thin Stage-3 caller workflows invoking maintained reusable workflows."""
     keys = list(config.packages)
     opts = _package_options_block(keys)
-    branch = config.repository.default_branch
-    env_name = config.publication.environment
+    branch, env_name, policy_runner, config_rel = _workflow_inputs(config)
     if not REPO_RE.fullmatch(workflow_repo) or "/" not in workflow_repo:
         raise ValueError("Expected workflow repository in owner/repo format")
     if not SHA40_RE.fullmatch(workflow_ref):
         raise ValueError("Reusable workflows require a full 40-character commit SHA")
     use_prefix = f"{workflow_repo}/.github/workflows"
-    config_rel = config.config_path.relative_to(config.root).as_posix()
-    config_with = f'      config_path: "{config_rel}"\n' if config_rel != "spmcast.json" else ""
+    config_with = f'      config_path: {config_rel}\n' if config_rel != _yaml_quote("spmcast.json") else ""
 
     read_app_forwarding = (
         "    secrets:\n      PRIVATE_READ_PRIVATE_KEY: ${{ secrets.PRIVATE_READ_PRIVATE_KEY }}\n"
@@ -144,7 +159,7 @@ jobs:
   ci:
     uses: {use_prefix}/reusable-ci.yml@{workflow_ref}
     with:
-      policy_runner: "{config.ci.default_runner}"
+      policy_runner: {policy_runner}
 {config_with}{read_app_forwarding}""",
         ".github/workflows/publish.yml": f"""{HEADER}name: Publish Package
 on:
@@ -180,7 +195,7 @@ jobs:
       version: ${{{{ inputs.version }}}}
       source_sha: ${{{{ inputs.source_sha }}}}
       mode: ${{{{ inputs.mode }}}}
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
         ".github/workflows/complete-publication.yml": f"""{HEADER}name: Tag & Release Packages
 on:
@@ -191,7 +206,7 @@ jobs:
   complete:
     uses: {use_prefix}/reusable-complete.yml@{workflow_ref}
     with:
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
         ".github/workflows/release-please.yml": f"""{HEADER}name: Release Please
 on:
@@ -205,7 +220,7 @@ jobs:
   release:
     uses: {use_prefix}/reusable-release-please.yml@{workflow_ref}
     with:
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
         ".github/workflows/abandon-publication.yml": f"""{HEADER}name: Abandon Unpublished Version
 on:
@@ -227,7 +242,7 @@ jobs:
     with:
       package: ${{{{ inputs.package }}}}
       version: ${{{{ inputs.version }}}}
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
         ".github/workflows/anchor-package.yml": f"""{HEADER}name: Set Current Release Version
 on:
@@ -254,7 +269,7 @@ jobs:
       package: ${{{{ inputs.package }}}}
       version: ${{{{ inputs.version }}}}
       sha: ${{{{ inputs.sha }}}}
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
         ".github/workflows/create-maintenance-branch.yml": f"""{HEADER}name: Create Maintenance Branch
 on:
@@ -276,7 +291,7 @@ jobs:
     with:
       package: ${{{{ inputs.package }}}}
       version: ${{{{ inputs.version }}}}
-      environment: "{env_name}"
+      environment: {env_name}
 {config_with}""",
     }
 
@@ -285,13 +300,11 @@ def render_ejected_workflows(config: WorkspaceConfig, *, cli_spec: str | None = 
     """Generate complete self-contained Stage-2 ejected workflows invoking only the pinned `spmcast` CLI."""
     keys = list(config.packages)
     opts = _package_options_block(keys)
-    branch = config.repository.default_branch
-    env_name = config.publication.environment
+    branch, env_name, policy_runner, config_rel = _workflow_inputs(config)
     repo_full = config.repository.full_name
     spec = cli_spec or f"git+https://github.com/rudderlabs/spmcast.git@{DEFAULT_WORKFLOW_SHA}"
     if not re.fullmatch(r"git\+https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}", spec):
         raise ValueError("--cli-spec requires a GitHub HTTPS Git URL pinned to a full commit SHA")
-    config_rel = config.config_path.relative_to(config.root).as_posix()
     install_step = f"""      - name: Install spmcast
         env:
           CLI_SPEC: "{spec}"
@@ -337,8 +350,8 @@ jobs:
 {install_step}
       - id: plan
         env:
-          CONFIG_PATH: "{config_rel}"
-          POLICY_RUNNER: "{config.ci.default_runner}"
+          CONFIG_PATH: {config_rel}
+          POLICY_RUNNER: {policy_runner}
           EVENT: ${{{{ github.event_name }}}}
           BEFORE: ${{{{ github.event.before }}}}
         run: |
@@ -349,6 +362,7 @@ jobs:
           fi
   policy:
     needs: plan
+    timeout-minutes: 20
     if: needs.plan.outputs.policy == 'true'
     runs-on: ${{{{ needs.plan.outputs.policy_runner }}}}
     steps:
@@ -358,11 +372,11 @@ jobs:
 {install_step}
       - name: Select default Xcode when configured
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" xcode >> "$GITHUB_ENV"
       - name: Validate inventory, markers, and generated files
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" check
   lint:
     needs: plan
@@ -378,7 +392,7 @@ jobs:
         run: command -v swiftlint || HOMEBREW_NO_AUTO_UPDATE=1 brew install swiftlint
       - name: Run SwiftLint
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" lint --all --strict --reporter github-actions-logging
       - name: Check whitespace
         run: git diff --check HEAD^1 HEAD
@@ -398,12 +412,12 @@ jobs:
 {install_step}
       - name: Select package Xcode when configured
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ matrix.package }}}}
         run: spmcast --root . --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - name: Run package tests
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ matrix.package }}}}
           SPMCAST_COVERAGE: ${{{{ github.event_name == 'push' && '1' || '0' }}}}
         run: spmcast --root . --config "$CONFIG_PATH" test --package "$PACKAGE"
@@ -431,7 +445,7 @@ jobs:
 {install_step}
       - name: Select package Xcode when configured
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ matrix.package }}}}
         run: spmcast --root .spmcast/trusted --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - name: Mint read-only token for trusted private export builds
@@ -446,7 +460,7 @@ jobs:
           permission-contents: read
       - name: Validate standalone export
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ matrix.package }}}}
           VISIBILITY: ${{{{ needs.plan.outputs.visibility }}}}
           SPMCAST_READ_TOKEN: ${{{{ steps.read_token.outputs.token }}}}
@@ -555,7 +569,7 @@ jobs:
 {install_step}
       - id: meta
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           SOURCE_SHA: ${{{{ inputs.source_sha }}}}
@@ -603,7 +617,7 @@ jobs:
 {install_step}
       - name: Select package Xcode when configured
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
         run: spmcast --root .spmcast/trusted --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - name: Verify scoped private read repositories
@@ -650,7 +664,7 @@ jobs:
       - name: Publish package
         id: pub
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           MODE: ${{{{ inputs.mode }}}}
@@ -665,7 +679,7 @@ jobs:
       - name: Verify consumer install
         if: steps.pub.outputs.status == 'published' && steps.pub.outputs.takeover != 'true'
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           SPMCAST_READ_TOKEN: ${{{{ steps.read_token.outputs.token }}}}
@@ -720,7 +734,7 @@ jobs:
       - name: Group releases by allowed runner and trusted Xcode
         id: plan
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           GH_TOKEN: ${{{{ github.token }}}}
         run: spmcast --root . --config "$CONFIG_PATH" queue --plan-runners --plan-file "$RUNNER_TEMP/queue-plan.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -754,12 +768,12 @@ jobs:
       - name: Select the publish toolchain
         if: matrix.package != ''
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ matrix.package }}}}
         run: spmcast --root . --config "$CONFIG_PATH" xcode --package "$PACKAGE" >> "$GITHUB_ENV"
       - id: meta
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" repo-meta --require-single-owner
       - name: Verify scoped private allowlist repositories
         if: steps.meta.outputs.visibility == 'private' && steps.meta.outputs.allowlist_repositories == ''
@@ -779,7 +793,7 @@ jobs:
           permission-pull-requests: read
       - name: Check publications against fresh exports
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           GH_TOKEN: ${{{{ steps.meta.outputs.visibility == 'private' && steps.read_token.outputs.token || github.token }}}}
           SPMCAST_READ_TOKEN: ${{{{ steps.read_token.outputs.token }}}}
         run: spmcast --root . --config "$CONFIG_PATH" queue --group-output "$RUNNER_TEMP/queue-$GROUP_INDEX.json" --plan-file "$RUNNER_TEMP/queue-plan.json" --group-index "$GROUP_INDEX"
@@ -817,7 +831,7 @@ jobs:
       - name: Restore dependency order across runners
         id: plan
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" queue --collect "$RUNNER_TEMP/queue" --plan-file "$RUNNER_TEMP/queue-plan.json"
       - if: steps.plan.outputs.broken == 'true'
         run: |
@@ -874,7 +888,7 @@ jobs:
 {install_step}
       - id: target
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           CALLER_REPO: ${{{{ github.repository }}}}
         run: |
           spmcast --root .spmcast/trusted --config "$CONFIG_PATH" repo-meta --assert-repo "$CALLER_REPO" > /dev/null
@@ -897,7 +911,7 @@ jobs:
           manifest-file: .release-please-manifest.json
       - id: plan
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           RELEASE_PLEASE_OUTPUTS: ${{{{ toJSON(steps.release.outputs) }}}}
         run: spmcast --root .spmcast/work --config "$CONFIG_PATH" release-plan --trusted-root .spmcast/trusted
       - id: waves
@@ -976,7 +990,7 @@ jobs:
           persist-credentials: false
 {install_step}
       - env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           GH_TOKEN: ${{{{ github.token }}}}
           RELEASE_PLAN: ${{{{ needs.intent.outputs.plan }}}}
         run: spmcast --root . --config "$CONFIG_PATH" batch-status --output-file "$RUNNER_TEMP/publication-status.json"
@@ -1025,7 +1039,7 @@ jobs:
 {install_step}
       - id: meta
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
         run: spmcast --root . --config "$CONFIG_PATH" repo-meta --package "$PACKAGE"
       - name: Verify abandon token ownership scope
@@ -1057,7 +1071,7 @@ jobs:
           permission-pull-requests: write
       - id: discard
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           GH_TOKEN: ${{{{ steps.token.outputs.token }}}}
@@ -1112,7 +1126,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           GH_TOKEN: ${{{{ steps.token.outputs.token }}}}
@@ -1168,7 +1182,7 @@ jobs:
 {install_step}
       - id: anchor
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           SHA: ${{{{ inputs.sha }}}}
@@ -1218,10 +1232,10 @@ jobs:
 {install_step}
       - id: meta
         env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
         run: spmcast --root . --config "$CONFIG_PATH" repo-meta
       - env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           GH_TOKEN: ${{{{ github.token }}}}
@@ -1237,7 +1251,7 @@ jobs:
           repositories: ${{{{ github.event.repository.name }}}}
           permission-contents: write
       - env:
-          CONFIG_PATH: "{config_rel}"
+          CONFIG_PATH: {config_rel}
           PACKAGE: ${{{{ inputs.package }}}}
           VERSION: ${{{{ inputs.version }}}}
           GH_TOKEN: ${{{{ steps.token.outputs.token }}}}
@@ -1324,8 +1338,6 @@ def write_workflow_files(
     else:
         files = render_ejected_workflows(config, cli_spec=cli_spec)
 
-    if any(c in config.publication.environment for c in ("\n", "\r")):
-        raise ValueError("Invalid environment name")
     guidance = (
         f"# Require reviewers on the {config.publication.environment} environment before enabling releases.\n"
         "# Use a release/** ruleset to restrict branch creation and updates to release maintainers.\n"

@@ -1,6 +1,7 @@
 """Tests for publication (reviewed-PR + direct-push), takeover, abandon, anchor, maintenance, and notes."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -292,6 +293,85 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             finally:
                 os.environ.clear()
                 os.environ.update(old_env)
+
+    def test_rollback_reuses_pushed_revert_after_pr_creation_fails(self) -> None:
+        self._check_rollback_retry(with_trailers=False)
+
+    def test_rollback_reuses_revert_with_commit_hook_trailers(self) -> None:
+        self._check_rollback_retry(with_trailers=True)
+
+    def _check_rollback_retry(self, *, with_trailers: bool) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work, remotes, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
+            cfg = replace(cfg, publication=replace(cfg.publication, release_provider="manual"))
+            (work / "Packages/CoreKit/version.txt").write_text("1.0.1\n")
+            commit_all(work, "chore: release 1.0.1")
+            tag = "refs/tags/core-kit-1.0.1"
+            git(work, "tag", "core-kit-1.0.1")
+            git(work, "push", "--quiet", "origin", "main", tag)
+            plan = check_abandon(cfg, forge, "core", "1.0.1", mirror_map=mirrors)
+            if with_trailers:
+                hooks = Path(tmp) / "hooks"
+                hooks.mkdir()
+                hook = hooks / "commit-msg"
+                hook.write_text(
+                    "#!/bin/sh\n"
+                    "git interpret-trailers --in-place --trailer 'Signed-off-by: Dev <dev@example.com>' "
+                    "--trailer 'Scanned-by: local-check' \"$1\"\n"
+                )
+                hook.chmod(0o755)
+                git(work, "config", "core.hooksPath", str(hooks))
+            with patch.object(forge, "create_pull", side_effect=RuntimeError("PR creation failed")):
+                with self.assertRaisesRegex(RuntimeError, "PR creation failed"):
+                    rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
+            ref = "refs/heads/discard/core/1.0.1"
+            pushed = git(work, "ls-remote", "origin", ref).split()[0]
+            if with_trailers:
+                body = git(work, "show", "-s", "--format=%B", pushed)
+                self.assertIn("Signed-off-by: Dev <dev@example.com>\nScanned-by: local-check", body)
+            self.assertTrue(git(work, "ls-remote", "origin", tag))
+
+            # Retry from a fresh clone of main without the discard commit.
+            (work / "README.md").write_text("Unrelated change\n")
+            commit_all(work, "docs: update readme")
+            git(work, "push", "--quiet", "origin", "main")
+            fresh = Path(tmp) / "retry"
+            remote = remotes / "acme-swift-monorepo.git"
+            run(["git", "clone", "--quiet", "--single-branch", "--no-local", remote, fresh])
+            cfg = replace(load_config(fresh), publication=cfg.publication)
+            retry = check_abandon(cfg, forge, "core", "1.0.1", mirror_map=mirrors)
+            number = rollback_monorepo_side(cfg, forge, "core", "1.0.1", retry, mirror_map=mirrors)
+            self.assertEqual(forge.get_pull(cfg.repository.full_name, number)["head"]["sha"], pushed)
+            self.assertEqual(git(work, "ls-remote", "origin", ref).split()[0], pushed)
+            self.assertFalse(git(work, "ls-remote", "origin", tag))
+
+    def test_rollback_preserves_divergent_discard_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work, _, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
+            (work / "CHANGELOG.md").write_text("Release 1.0.1\n")
+            sha = commit_all(work, "chore: release 1.0.1")
+            git(work, "push", "--quiet", "origin", "main")
+            ref = "refs/heads/discard/core/1.0.1"
+            message = cfg.render_text("discardCommit", key="core", component="core-kit", version="1.0.1", sha=sha)
+            plan = {"branch": "main", "component": "core-kit", "tag": "core-kit-1.0.1", "sha": sha, "rollback": None}
+            original = git(work, "rev-parse", "HEAD^")
+            git(work, "commit", "--allow-empty", "-m", "unrelated work outside main")
+            for case, tree, parent, body in (
+                ("wrong tree", "HEAD^{tree}", sha, message),
+                ("wrong release", f"{original}^{{tree}}", sha, message.replace(sha, original)),
+                ("wrong parent", f"{original}^{{tree}}", "HEAD", message),
+                ("changed body", f"{original}^{{tree}}", sha, message + " edited\n\nScanned-by: local-check"),
+                ("extra prose", f"{original}^{{tree}}", sha, message + "\n\nScanned-by: local-check\nOther work"),
+                ("other trailer", f"{original}^{{tree}}", sha, message + "\n\nRelease-As: 2.0.0"),
+            ):
+                with self.subTest(case=case):
+                    tip = git(work, "commit-tree", tree, "-p", parent, "-m", body)
+                    git(work, "push", "--quiet", "origin", f"{tip}:{ref}")
+                    with self.assertRaisesRegex(ValueError, "discard/core/1.0.1"):
+                        rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
+                    self.assertEqual(git(work, "ls-remote", "origin", ref).split()[0], tip)
+                    self.assertEqual(forge.list_pulls(cfg.repository.full_name, "acme", "discard/core/1.0.1"), [])
+                    git(work, "push", "--quiet", "origin", f":{ref}")
 
     def test_abandon_discards_unpublished_version_and_refuses_tagged_version(self) -> None:
         if shutil.which("swift") is None:

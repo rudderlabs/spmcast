@@ -76,6 +76,7 @@ jobs:
 
   policy:
     needs: plan
+    timeout-minutes: 20
     if: needs.plan.outputs.policy == 'true'
     runs-on: ${{ needs.plan.outputs.policy_runner }}
     steps:

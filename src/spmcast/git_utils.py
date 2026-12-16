@@ -341,6 +341,10 @@ def write_github_output(values: Mapping[str, str]) -> None:
     output_path = os.environ.get("GITHUB_OUTPUT")
     if not output_path:
         return
+    # All callers use scalar values or compact JSON. Validate the whole batch before writing.
+    for key, value in values.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", key) or "\n" in value or "\r" in value:
+            raise ValueError("Expected single-line GitHub outputs with valid names")
     with open(output_path, "a", encoding="utf-8") as handle:
         for key, value in values.items():
             handle.write(f"{key}={value}\n")

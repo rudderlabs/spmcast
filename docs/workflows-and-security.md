@@ -35,7 +35,9 @@ Create (or reuse) a GitHub App installed on the monorepo and every publication r
 - **Caller permissions:**
   - `release-please.yml` must grant `permissions: { contents: read, actions: read }` so the batch-status job can download publication artifacts.
 - **Private dependency token isolation:**
-  - When `publication.visibility` is `"private"`, release workflows mint a **read-only** token (`SPMCAST_READ_TOKEN`, `permission-contents: read`) scoped strictly to allowlisted upstream internal dependencies for `swift build`, `xcodebuild`, `verify-consumer`, `queue`, and `abandon`, and a separate **single-destination write** token (`GH_TOKEN`) used only for branch/PR/tag/release writes. Build subprocesses never receive the write `GH_TOKEN`, and the Git credential helper scopes `SPMCAST_READ_TOKEN` to approved HTTPS hosts and repository paths only.
+  - For private packages, the read-only token (`SPMCAST_READ_TOKEN`) covers the approved upstream repositories. The Git credential helper limits it to their HTTPS URLs.
+  - The publish job uses a separate write token for one destination. Build commands receive a filtered environment, but the build and publication still share a runner and an operating system account. Run publication only for reviewed source and trusted dependencies. If you require separate build and write runners, keep publication disabled.
+  - Release notes retain external links. The optional lookup of pull request titles and authors only follows links to the configured source repository on its configured host.
   - For private CI `export-check` builds on trusted branch `push` runs (which run outside the protected `spm-release` release environment), configure a separate read-only GitHub App (`Contents: Read` only): store its Client ID in repository variable `PRIVATE_CI_READ_APP_CLIENT_ID` and its private key in repository secret `PRIVATE_READ_PRIVATE_KEY`. Each matrix export job mints a per-package read-only token scoped only to that package's trusted upstream dependency closure. On pull requests or when `PRIVATE_CI_READ_APP_CLIENT_ID` is unset, private CI emits a notice and runs `export-check --no-build` (manifest and export validation without private build credentials).
 
 ## Before enabling hosted workflows
@@ -116,5 +118,6 @@ When branch protection allows the release bot to push directly to the default br
 
 - **Trusted tooling checkout:** Publication workflows check out `main` (trusted config/allowlist) separately from `source_sha` (released code).
 - **Allowlist gate:** Publication refuses any destination repository not listed in the trusted checkout's allowlist.
-- **No tag rewrites or force pushes:** Tags are created once and verified via `git ls-remote`. Bad releases roll forward; untagged releases use `spmcast abandon`.
+- **No tag rewrites or force pushes.** Tags are created once and verified via `git ls-remote`. For a published version, release a correction. For an untagged version, use `spmcast abandon`.
+- **Retrying a rollback.** If the push succeeds but PR creation fails, rerun `spmcast abandon`. The retry checks the commit message and release SHA on `discard/<key>/<version>`. It accepts only `Signed-off-by` and `Scanned-by` trailers after the complete message. It repeats the revert on the original parent in a temporary worktree. If the parent is still on the release branch and the files match, the retry reuses the pushed commit. Otherwise it stops and leaves the branch intact.
 - **Drift rejection:** Merged PRs and existing tags must match a fresh export from the source commit. Changing both files and their recorded hashes fails verification. Queue checks need Swift and the source history for each published tag.

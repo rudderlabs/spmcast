@@ -15,6 +15,7 @@ from .git_utils import (
     ensure_git_identity,
     exact_ref,
     git,
+    git_probe,
     isolated_env,
     load_json,
     run,
@@ -301,6 +302,59 @@ def _verify_destination_clear_before_delete(
                     )
 
 
+def _matches_discard_message(body: str, message: str, sha: str) -> bool:
+    """Require the rendered revert, allowing only sign-off and scan trailers appended by hooks."""
+    expected = message.strip()
+    if sha not in expected:
+        return False
+    if body == expected:
+        return True
+    if not body.startswith(expected + "\n"):
+        return False
+    for line in body[len(expected):].lstrip("\n").splitlines():
+        key, _, value = line.partition(":")
+        if key.lower() not in {"signed-off-by", "scanned-by"} or not value.strip():
+            return False
+    return True
+
+
+def _prepare_discard_branch(root: Path, branch: str, head: str, sha: str, message: str) -> str:
+    """Push a new revert or verify the one left by a failed PR creation."""
+    ref = f"refs/heads/{head}"
+    base = exact_ref(root, branch_ref(root, branch))
+    refs = git(root, "ls-remote", "--heads", "origin", ref).splitlines()
+    tip = next((line.split("\t")[0] for line in refs if line.endswith(f"\t{ref}")), None)
+    if tip:
+        # Rebuild from the original parent, even if the release branch has advanced.
+        git(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", tip)
+        parent = git(root, "show", "-s", "--format=%P", tip)
+        body = git(root, "show", "-s", "--format=%B", tip)
+        if not SHA40_RE.fullmatch(parent) or not _matches_discard_message(body, message, sha):
+            raise ValueError(f"Existing branch {head} is not the expected revert of {sha}")
+        if (
+            git_probe(root, "merge-base", "--is-ancestor", sha, parent).returncode
+            or git_probe(root, "merge-base", "--is-ancestor", parent, base).returncode
+        ):
+            raise ValueError(f"Existing branch {head} is not based on {branch} at or after {sha}")
+        base = parent
+
+    with tempfile.TemporaryDirectory(prefix="spmcast-discard-") as temp_dir:
+        work = Path(temp_dir) / "line"
+        git(root, "worktree", "add", "--quiet", "--detach", work, base)
+        try:
+            parents = git(root, "rev-list", "--parents", "-n", "1", sha).split()[1:]
+            git(work, "revert", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), sha)
+            if tip:
+                if git(work, "write-tree") != git(work, "rev-parse", f"{tip}^{{tree}}"):
+                    raise ValueError(f"Existing branch {head} does not match the revert of {sha}")
+                return tip
+            git(work, "commit", "--quiet", "-m", message)
+            git(work, "push", "--quiet", "origin", f"HEAD:{ref}")
+            return git(work, "rev-parse", "HEAD")
+        finally:
+            git(root, "worktree", "remove", "--force", work)
+
+
 def rollback_monorepo_side(
     config: WorkspaceConfig,
     forge: GitHubForge,
@@ -317,17 +371,7 @@ def rollback_monorepo_side(
     if not pr:
         head = discard_branch(key, version)
         message = config.render_text("discardCommit", key=key, component=component, version=version, sha=sha)
-        with tempfile.TemporaryDirectory(prefix="spmcast-discard-") as temp_dir:
-            work = Path(temp_dir) / "line"
-            base_ref = branch_ref(config.root, branch)
-            git(config.root, "worktree", "add", "--quiet", "--detach", work, base_ref)
-            try:
-                parents = git(config.root, "rev-list", "--parents", "-n", "1", sha).split()[1:]
-                git(work, "revert", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), sha)
-                git(work, "commit", "--quiet", "-m", message)
-                git(work, "push", "--quiet", "origin", f"+HEAD:refs/heads/{head}")
-            finally:
-                git(config.root, "worktree", "remove", "--force", work)
+        tip = _prepare_discard_branch(config.root, branch, head, sha, message)
 
         forge.create_pull(
             config.repository.full_name,
@@ -339,7 +383,7 @@ def rollback_monorepo_side(
             ),
         )
         pr = next((p for p in _discard_prs(config, forge, key, version) if sha in (p.get("body") or "")), None)
-        if not pr:
+        if not pr or pr["head"]["sha"] != tip:
             raise ValueError("Created rollback PR could not be verified")
 
     if config.publication.release_provider == "release-please":
