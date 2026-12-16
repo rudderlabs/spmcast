@@ -491,13 +491,14 @@ class WorkflowsAndCLITests(unittest.TestCase):
                 for bad in (
                     replace(cfg, repository=replace(cfg.repository, owner="invalid owner")),
                     replace(cfg, repository=replace(cfg.repository, default_branch="bad'branch")),
+                    replace(cfg, repository=replace(cfg.repository, default_branch="rel+1")),
                     replace(cfg, publication=replace(cfg.publication, environment="line\nbreak")),
                     replace(cfg, ci=replace(cfg.ci, default_runner="${{ runner.name }}")),
                     replace(cfg, config_path=root / "${{ github.ref }}.json"),
                 ):
                     with self.assertRaises(ValueError):
                         write_workflow_files(bad, mode=mode)
-                custom = replace(cfg, publication=replace(cfg.publication, environment='Release: "Swift"'))
+                custom = replace(cfg, publication=replace(cfg.publication, environment='Release: "Swift" 🌍'))
                 write_workflow_files(custom, mode=mode)
                 workflow = yaml.safe_load((root / ".github/workflows/publish.yml").read_text())
                 job = workflow["jobs"]["publish"]

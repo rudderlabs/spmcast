@@ -56,7 +56,7 @@ ISSUE_FORMS = {
 
 
 def _yaml_quote(value: str) -> str:
-    return json.dumps(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def render_issue_form(
@@ -111,7 +111,7 @@ def _workflow_inputs(config: WorkspaceConfig) -> tuple[str, str, str, str]:
     if not REPO_RE.fullmatch(config.repository.full_name):
         raise ValueError("Expected repository owner and name in owner/repo format")
     branch = config.repository.default_branch
-    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./+-]*", branch):
+    if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", branch):
         raise ValueError("Expected a literal default branch name for workflow generation")
 
     def scalar(value: str) -> str:

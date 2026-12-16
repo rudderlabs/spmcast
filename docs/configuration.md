@@ -54,7 +54,7 @@
 | `host` | No | `"github.com"` | Git forge host used to build default repository URLs and release links. |
 | `owner` | Yes | — | Default organization or user owning the monorepo and publication repositories. |
 | `name` | Yes | — | Monorepo repository name. Also checked to prevent leaking monorepo references into exported manifests. |
-| `defaultBranch` | No | `"main"` | Primary development and release branch name. Workflow generation accepts letters, digits, underscores, dots, slashes, plus signs and hyphens. Start with a letter, digit or underscore. |
+| `defaultBranch` | No | `"main"` | Primary development and release branch name. Workflow generation accepts ASCII letters, digits, underscores, dots, slashes and hyphens. Start with a letter, digit or underscore. |
 
 ### `publication`
 
