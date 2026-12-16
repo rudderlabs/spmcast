@@ -295,6 +295,12 @@ class PublicationAndLifecycleTests(unittest.TestCase):
                 os.environ.update(old_env)
 
     def test_rollback_reuses_pushed_revert_after_pr_creation_fails(self) -> None:
+        self._check_rollback_retry(with_trailers=False)
+
+    def test_rollback_reuses_revert_with_commit_hook_trailers(self) -> None:
+        self._check_rollback_retry(with_trailers=True)
+
+    def _check_rollback_retry(self, *, with_trailers: bool) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             work, remotes, cfg, forge, mirrors = self._setup_workspace(Path(tmp))
             cfg = replace(cfg, publication=replace(cfg.publication, release_provider="manual"))
@@ -304,11 +310,25 @@ class PublicationAndLifecycleTests(unittest.TestCase):
             git(work, "tag", "core-kit-1.0.1")
             git(work, "push", "--quiet", "origin", "main", tag)
             plan = check_abandon(cfg, forge, "core", "1.0.1", mirror_map=mirrors)
+            if with_trailers:
+                hooks = Path(tmp) / "hooks"
+                hooks.mkdir()
+                hook = hooks / "commit-msg"
+                hook.write_text(
+                    "#!/bin/sh\n"
+                    "git interpret-trailers --in-place --trailer 'Signed-off-by: Dev <dev@example.com>' "
+                    "--trailer 'Scanned-by: local-check' \"$1\"\n"
+                )
+                hook.chmod(0o755)
+                git(work, "config", "core.hooksPath", str(hooks))
             with patch.object(forge, "create_pull", side_effect=RuntimeError("PR creation failed")):
                 with self.assertRaisesRegex(RuntimeError, "PR creation failed"):
                     rollback_monorepo_side(cfg, forge, "core", "1.0.1", plan, mirror_map=mirrors)
             ref = "refs/heads/discard/core/1.0.1"
             pushed = git(work, "ls-remote", "origin", ref).split()[0]
+            if with_trailers:
+                body = git(work, "show", "-s", "--format=%B", pushed)
+                self.assertIn("Signed-off-by: Dev <dev@example.com>\nScanned-by: local-check", body)
             self.assertTrue(git(work, "ls-remote", "origin", tag))
 
             # Retry from a fresh clone of main without the discard commit.
@@ -340,6 +360,9 @@ class PublicationAndLifecycleTests(unittest.TestCase):
                 ("wrong tree", "HEAD^{tree}", sha, message),
                 ("wrong release", f"{original}^{{tree}}", sha, message.replace(sha, original)),
                 ("wrong parent", f"{original}^{{tree}}", "HEAD", message),
+                ("changed body", f"{original}^{{tree}}", sha, message + " edited\n\nScanned-by: local-check"),
+                ("extra prose", f"{original}^{{tree}}", sha, message + "\n\nScanned-by: local-check\nOther work"),
+                ("other trailer", f"{original}^{{tree}}", sha, message + "\n\nRelease-As: 2.0.0"),
             ):
                 with self.subTest(case=case):
                     tip = git(work, "commit-tree", tree, "-p", parent, "-m", body)

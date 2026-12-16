@@ -302,6 +302,22 @@ def _verify_destination_clear_before_delete(
                     )
 
 
+def _matches_discard_message(body: str, message: str, sha: str) -> bool:
+    """Require the rendered revert, allowing only sign-off and scan trailers appended by hooks."""
+    expected = message.strip()
+    if sha not in expected:
+        return False
+    if body == expected:
+        return True
+    if not body.startswith(expected + "\n"):
+        return False
+    for line in body[len(expected):].lstrip("\n").splitlines():
+        key, _, value = line.partition(":")
+        if key.lower() not in {"signed-off-by", "scanned-by"} or not value.strip():
+            return False
+    return True
+
+
 def _prepare_discard_branch(root: Path, branch: str, head: str, sha: str, message: str) -> str:
     """Push a new revert or verify the one left by a failed PR creation."""
     ref = f"refs/heads/{head}"
@@ -313,7 +329,7 @@ def _prepare_discard_branch(root: Path, branch: str, head: str, sha: str, messag
         git(root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", tip)
         parent = git(root, "show", "-s", "--format=%P", tip)
         body = git(root, "show", "-s", "--format=%B", tip)
-        if not SHA40_RE.fullmatch(parent) or sha not in body or body != message.strip():
+        if not SHA40_RE.fullmatch(parent) or not _matches_discard_message(body, message, sha):
             raise ValueError(f"Existing branch {head} is not the expected revert of {sha}")
         if (
             git_probe(root, "merge-base", "--is-ancestor", sha, parent).returncode
