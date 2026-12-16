@@ -41,7 +41,7 @@ class SwiftPMHelperTests(unittest.TestCase):
         self.assertEqual(len(lines), 2)
 
     def test_string_scanner_handles_escapes_and_unterminated_literals(self) -> None:
-        for literal in (r'"a\"b"', r'#"a\#"b"#', '##"""a\nb"""##', '"unfinished\\'):
+        for literal in (r'"a\"b"', r'#"a\#"b"#', '##"""a\nb"""##', '"unfinished\\', r'"a\" public struct X {}'):
             with self.subTest(literal=literal):
                 self.assertEqual(code_only(literal), "".join("\n" if c == "\n" else " " for c in literal))
         self.assertEqual(wide_access_lines('let s = "ok"\npublic struct Visible {}'), [2])
