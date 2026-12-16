@@ -65,8 +65,17 @@ def _non_code_spans(text: str) -> list[tuple[int, int]]:
             end = match.end()
         else:
             hashes, quote_str = match[1], match[2]
-            close = re.compile(rf"(?:\\{hashes}[\s\S]|[\s\S])*?{quote_str}{hashes}").match(text, match.end())
-            end = close.end() if close else len(text)
+            closing = quote_str + hashes
+            escape = "\\" + hashes
+            end = match.end()
+            while end < len(text):
+                if text.startswith(closing, end):
+                    end += len(closing)
+                    break
+                if text.startswith(escape, end):
+                    end = min(len(text), end + len(escape) + 1)
+                else:
+                    end += 1
         spans.append((match.start(), end))
         index = end
     return spans
