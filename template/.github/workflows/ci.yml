@@ -11,6 +11,6 @@ permissions:
   contents: read
 jobs:
   ci:
-    uses: rudderlabs/spmcast/.github/workflows/reusable-ci.yml@b7132faa4e97f61c73adb2ca50c768083e47057f
+    uses: rudderlabs/spmcast/.github/workflows/reusable-ci.yml@e6fbf309517601e82e010e844dd443f75ac10cb2
     with:
       policy_runner: "macos-15"
