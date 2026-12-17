@@ -21,7 +21,7 @@ permissions:
   contents: read
 jobs:
   abandon:
-    uses: rudderlabs/spmcast/.github/workflows/reusable-abandon.yml@3686af6554fc93fedef29371d10a37c386c94ff2
+    uses: rudderlabs/spmcast/.github/workflows/reusable-abandon.yml@e6fbf309517601e82e010e844dd443f75ac10cb2
     with:
       package: ${{ inputs.package }}
       version: ${{ inputs.version }}

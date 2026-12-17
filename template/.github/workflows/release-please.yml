@@ -11,6 +11,6 @@ permissions:
   actions: read
 jobs:
   release:
-    uses: rudderlabs/spmcast/.github/workflows/reusable-release-please.yml@3686af6554fc93fedef29371d10a37c386c94ff2
+    uses: rudderlabs/spmcast/.github/workflows/reusable-release-please.yml@e6fbf309517601e82e010e844dd443f75ac10cb2
     with:
       environment: "spm-release"
