@@ -32,6 +32,14 @@ def _iter_steps(workflow_data: dict):
             yield job_name, step
 
 
+def _checkout(steps: list[dict], path: str | None = None) -> dict:
+    return next(
+        s for s in steps
+        if (s.get("uses") or "").startswith("actions/checkout@")
+        and (path is None or (s.get("with") or {}).get("path") == path)
+    )
+
+
 class WorkflowsAndCLITests(unittest.TestCase):
     def _assert_workflow_hardening(self, label: str, data: dict) -> None:
         # 1. Never allow `secrets.*` inside any job or step `if:` expression (GitHub rejects before job start).
@@ -137,7 +145,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             ]
             self.assertEqual(pub_checkouts, [".spmcast/trusted", ".spmcast/release-source"])
         pub_steps = pub["jobs"]["publish"]["steps"]
-        self.assertEqual((pub_steps[0].get("with") or {}).get("ref"), "${{ needs.preflight.outputs.trusted_sha }}")
+        self.assertEqual(_checkout(pub_steps, ".spmcast/trusted")["with"].get("ref"), "${{ needs.preflight.outputs.trusted_sha }}")
         pub_xcode = next(s for s in pub_steps if "xcode" in str(s.get("run", "")))
         self.assertIn("--root .spmcast/trusted", pub_xcode["run"])
         self.assertNotIn("--root .spmcast/release-source", pub_xcode["run"])
@@ -168,7 +176,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
             ]
             self.assertEqual(ci_checkouts, [".spmcast/work", ".spmcast/trusted"])
         export_steps = ci["jobs"]["export"]["steps"]
-        self.assertEqual((export_steps[1].get("with") or {}).get("ref"), "${{ needs.plan.outputs.trusted_sha }}")
+        self.assertEqual(_checkout(export_steps, ".spmcast/trusted")["with"].get("ref"), "${{ needs.plan.outputs.trusted_sha }}")
         ci_read_step = next(s for s in export_steps if s.get("id") == "read_token")
         self.assertIn("vars.PRIVATE_CI_READ_APP_CLIENT_ID != ''", ci_read_step["if"])
         self.assertIn("fromJSON(needs.plan.outputs.read_scopes)[matrix.package].repositories != ''", ci_read_step["if"])
@@ -203,7 +211,7 @@ class WorkflowsAndCLITests(unittest.TestCase):
         self.assertEqual(inspect["runs-on"], "${{ matrix.runner }}")
         self.assertEqual(inspect["strategy"]["matrix"], "${{ fromJSON(needs.toolchains.outputs.groups) }}")
         for job in (inspect, jobs["pending"]):
-            self.assertEqual(job["steps"][0]["with"]["ref"], "${{ needs.toolchains.outputs.trusted_sha }}")
+            self.assertEqual(_checkout(job["steps"])["with"].get("ref"), "${{ needs.toolchains.outputs.trusted_sha }}")
         commands = [s.get("run", "") for s in inspect["steps"]]
         select = next(i for i, cmd in enumerate(commands) if 'xcode --package "$PACKAGE"' in cmd)
         check = next(i for i, cmd in enumerate(commands) if "queue --group-output" in cmd)
