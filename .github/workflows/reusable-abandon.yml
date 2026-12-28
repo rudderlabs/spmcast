@@ -63,7 +63,7 @@ jobs:
           [ "$MONO_OWNER" = "$PKG_OWNER" ] || { echo "Cross-owner abandon ($MONO_OWNER vs $PKG_OWNER) requires a shared GitHub App installation owner"; exit 1; }
       - name: Mint read-only token for private destination inspection
         if: steps.meta.outputs.visibility == 'private' && steps.meta.outputs.package_repository != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: read_token
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -71,7 +71,7 @@ jobs:
           owner: ${{ steps.meta.outputs.package_owner }}
           repositories: ${{ steps.meta.outputs.package_repository }}
           permission-contents: read
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: token
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -129,7 +129,7 @@ jobs:
           python3 -I -m pip install --quiet --no-deps --force-reinstall "git+https://github.com/${WORKFLOW_REPO}.git@${WORKFLOW_SHA}"
       - name: Mint read-only token for private destination re-verification
         if: needs.public.outputs.visibility == 'private' && needs.public.outputs.repository != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: read_token
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -137,7 +137,7 @@ jobs:
           owner: ${{ needs.public.outputs.package_owner }}
           repositories: ${{ needs.public.outputs.repository }}
           permission-contents: read
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: token
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
