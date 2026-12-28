@@ -56,7 +56,7 @@ jobs:
         run: |
           spmcast --root .spmcast/trusted --config "$CONFIG_PATH" repo-meta --assert-repo "$CALLER_REPO" > /dev/null
           spmcast --root .spmcast/trusted --config "$CONFIG_PATH" maintenance target --ref "$GITHUB_REF_NAME"
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         id: token
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
