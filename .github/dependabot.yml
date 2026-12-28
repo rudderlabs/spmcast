@@ -17,10 +17,6 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-      codeql-action:
-        applies-to: version-updates
-        patterns:
-          - "github/codeql-action/*"
     ignore:
       - dependency-name: "googleapis/release-please-action"
         update-types:
