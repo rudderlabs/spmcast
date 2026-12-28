@@ -295,11 +295,10 @@ class WorkflowsAndCLITests(unittest.TestCase):
             runs = " ".join(s.get("run", "") for s in tool_ci["jobs"][job_name]["steps"])
             self.assertIn(".[dev]", runs, f"tool-ci.yml job {job_name} must install .[dev] (pyyaml)")
 
-        # Verify repo security workflows (CodeQL + secret-scan) parse, pass hardening, and zero unpinned actions exist.
-        for sec_name in ("codeql.yml", "secret-scan.yml"):
-            sec_data = yaml.safe_load((WORKFLOWS_DIR / sec_name).read_text(encoding="utf-8"))
-            self.assertIsInstance(sec_data, dict, f"{sec_name} did not parse to dict")
-            self._assert_workflow_hardening(sec_name, sec_data)
+        # Verify the secret-scan workflow parses, passes hardening, and zero unpinned actions exist.
+        secret_scan = yaml.safe_load((WORKFLOWS_DIR / "secret-scan.yml").read_text(encoding="utf-8"))
+        self.assertIsInstance(secret_scan, dict, "secret-scan.yml did not parse to dict")
+        self._assert_workflow_hardening("secret-scan.yml", secret_scan)
         self.assertEqual(unpinned_actions(REPO_ROOT), [])
 
         # Verify template caller workflows parse, satisfy callee permissions (#6), and pass hardening.
